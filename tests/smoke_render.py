@@ -59,6 +59,11 @@ def main():
         command = [sys.executable, str(script), 'render', '--manifest', str(manifest),
                    '--work', str(root / name), '--output', str(video), '--ffmpeg', os.path.relpath(ffmpeg)]
         subprocess.run(command, check=True)
+        layout = json.loads((root / name / 'subtitles.layout.json').read_text(encoding='utf-8'))
+        assert layout['events']
+        for event in layout['events']:
+            left, top, right, bottom = event['bounds']
+            assert left >= 54 and right <= 1026 and 0 < top < bottom < 1920, event
         voice_report = json.loads((root / name / 'voice_processing.json').read_text(encoding='utf-8'))
         assert voice_report['noise_reduction_used'] == 'off'
         assert abs(voice_report['verified_voice_lufs'] + 16) <= 1

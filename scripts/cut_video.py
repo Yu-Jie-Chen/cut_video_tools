@@ -403,6 +403,12 @@ def render(manifest, folder, output, ffmpeg, preview=None):
     if output.suffix.lower() != '.mp4':
         raise ValueError('Output must have .mp4 extension')
     plan = prepare(manifest, folder)
+    # Keep imports usable when this file is loaded via importlib by callers.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('text_fit', Path(__file__).with_name('fit_subtitles.py'))
+    text_fit = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(text_fit)
+    text_fit.fit_ass(folder / 'subtitles.ass', ffmpeg)
     calibrate_voice(plan, folder, ffmpeg)
     if plan.get('music'):
         # Calibrate the full timeline even when rendering a short preview.
