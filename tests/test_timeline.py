@@ -63,6 +63,61 @@ class TimelineTests(unittest.TestCase):
             with self.subTest(gap=gap), self.assertRaises(ValueError):
                 m.validate({**self.manifest(), 'music_gap_db': gap})
 
+    def test_speech_cleanup_defaults_and_controls(self):
+        m = self.api()
+        plan = m.validate(self.manifest())
+        self.assertEqual(plan['noise_reduction'], 'auto')
+        self.assertEqual(plan['denoise_strength'], .85)
+        self.assertEqual(plan['voice_target_lufs'], -16)
+        for fields in ({'noise_reduction': 'magic'}, {'denoise_strength': -1},
+                       {'denoise_strength': 1.1}, {'denoise_strength': True},
+                       {'voice_target_lufs': -40}, {'voice_target_lufs': -8},
+                       {'voice_target_lufs': float('nan')}, {'denoise_model': 17}):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                m.validate({**self.manifest(), **fields})
+
+    def test_rnnoise_requires_model_and_safe_local_alias(self):
+        import json
+        import tempfile
+        m = self.api()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / 'input.mp4').write_bytes(b'placeholder')
+            manifest = base / 'task.json'
+            manifest.write_text(json.dumps({**self.manifest(), 'noise_reduction': 'rnnoise'}))
+            with self.assertRaisesRegex(ValueError, 'model'):
+                m.prepare(manifest, base / 'missing-model')
+            model = base / "model's [custom].rnnn"
+            model.write_text('model fixture')
+            manifest.write_text(json.dumps({**self.manifest(), 'noise_reduction': 'rnnoise',
+                                            'denoise_model': model.name}))
+            plan = m.prepare(manifest, base / 'prepared')
+            self.assertEqual(plan['noise_reduction_resolved'], 'rnnoise')
+            self.assertEqual((base / 'prepared/denoise.rnnn').read_bytes(), model.read_bytes())
+            self.assertIn('arnndn=m=denoise.rnnn', (base / 'prepared/filter.txt').read_text())
+
+    def test_auto_denoise_discovers_model_or_records_fft_fallback(self):
+        import json
+        import tempfile
+        from unittest.mock import patch
+        m = self.api()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / 'input.mp4').write_bytes(b'placeholder')
+            manifest = base / 'task.json'
+            manifest.write_text(json.dumps(self.manifest()))
+            with patch.object(Path, 'cwd', return_value=base):
+                plan = m.prepare(manifest, base / 'fallback')
+                self.assertEqual(plan['noise_reduction_resolved'], 'fft')
+                model = base / 'models/rnnoise/std.rnnn'
+                model.parent.mkdir(parents=True)
+                model.write_text('model fixture')
+                plan = m.prepare(manifest, base / 'neural')
+                self.assertEqual(plan['noise_reduction_resolved'], 'rnnoise')
+                manifest.write_text(json.dumps({**self.manifest(), 'denoise_strength': 0}))
+                plan = m.prepare(manifest, base / 'disabled')
+                self.assertEqual(plan['noise_reduction_resolved'], 'off')
+
     def test_off_frame_cuts_share_the_same_frame_grid_as_subtitles(self):
         m = self.api()
         plan = m.validate({'source': 'input.mp4', 'source_duration': 10,

@@ -35,6 +35,7 @@ def main():
     original_hash = hashlib.sha256(source.read_bytes()).hexdigest()
     plan = {'source': 'source.mp4', 'source_duration': 4, 'keep': [[.2, 1.4], [2, 3.8]],
             'speed': 1.25, 'width': 320, 'height': 568, 'fps': 30,
+            'noise_reduction': 'off',  # Sine fixtures are not speech.
             'title': ['口播样式测试', '自然清晰'], 'captions': [
                 {'start': .3, 'end': 1.2, 'text': '第一段字幕'},
                 {'start': 2.1, 'end': 3.5, 'text': '第二段重点', 'highlight': True}]}
@@ -58,6 +59,9 @@ def main():
         command = [sys.executable, str(script), 'render', '--manifest', str(manifest),
                    '--work', str(root / name), '--output', str(video), '--ffmpeg', os.path.relpath(ffmpeg)]
         subprocess.run(command, check=True)
+        voice_report = json.loads((root / name / 'voice_processing.json').read_text(encoding='utf-8'))
+        assert voice_report['noise_reduction_used'] == 'off'
+        assert abs(voice_report['verified_voice_lufs'] + 16) <= 1
         if name.startswith('music'):
             mix = json.loads((root / name / 'audio_mix.json').read_text(encoding='utf-8'))
             assert mix['target_gap_db'] == task.get('music_gap_db', 21)

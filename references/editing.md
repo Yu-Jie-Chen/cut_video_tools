@@ -33,6 +33,43 @@
 
 需要音乐时增加 `music` 路径及 `music_credit`（名称、来源、授权说明、所需署名）。音乐可循环补足长度；默认按下述规则自动混音。没有音乐字段时输出清晰人声。
 
+## 降噪与人声自动音量
+
+正常使用技能剪辑时默认开启，不需要用户每次另行提出。首次使用当前工作区时，优先复用已安装模型；缺少模型则运行：
+
+```text
+python SKILL_DIR/scripts/setup_audio.py
+```
+
+模型及授权记录保存在当前工作区 `models/rnnoise/`，从固定来源下载并核对 SHA-256；已有匹配文件直接复用，不重复下载，不上传音视频。模型留在本地，不提交 Git。默认 `render` 自动查找任务 JSON 所在目录或当前工作目录下的 `models/rnnoise/std.rnnn`；其他位置用 `denoise_model` 指定。安装失败或离线且无模型时，自动模式使用轻度 FFT 降噪，记录实际方法，不能声称使用了神经网络。
+
+已有模型损坏、明确指定的模型路径错误，或 FFmpeg 缺少所选滤镜时停止并报告日志，不静默替换处理方式。RNNoise 模式需要 `arnndn`，FFT 模式需要 `afftdn`；当前工作区已验证的 FFmpeg 可直接复用。
+
+以下字段都可省略，省略即使用默认值：
+
+```json
+{
+  "noise_reduction": "auto",
+  "denoise_strength": 0.85,
+  "voice_target_lufs": -16
+}
+```
+
+| 字段 | 行为 |
+| --- | --- |
+| `noise_reduction` | `auto` 自动选本地 RNNoise / FFT；`off` 关闭降噪；`fft` 轻度频谱降噪；`rnnoise` 明确要求模型，缺少 `denoise_model` 报错 |
+| `denoise_strength` | 0–1，默认 0.85；0 关闭降噪，降低数值保留更多原声。不同算法的数值不代表相同降噪分贝数 |
+| `denoise_model` | RNNoise 模型路径，相对 JSON 目录解析；复制到工作目录固定文件名，兼容 Windows 路径和特殊字符 |
+| `voice_target_lufs` | 默认 −16，支持 −24 至 −12；是人声单独的整体响度目标，不是音乐差值 |
+
+处理顺序：剪切保留段 → 48 kHz / 低频清理 → 语音降噪 → 保持音高的变速 → 轻度动态压缩 → 两遍响度校准 → 音乐避让与混合 → 限幅。轻度压缩抑制过响片段，响度校准统一不同录音的整体音量，不逐字硬拉成同一音量。人声先在整条编辑时间轴上测量，再应用测量参数并复测；短样片与正式成片使用相同的全片参数。目标误差超过 1 LUFS、输入无有效响度或需超过 30 dB 校正时停止检查，避免把几乎静音的录音放大为噪声。
+
+降噪缓冲会产生算法延迟；脚本在 48 kHz 下补齐尾部并补偿 RNNoise 的 10 ms / FFT 的 25 ms 延迟，然后再变速。验收仍须检查口型、切点和尾音；不能只看总时长相同就认为同步已通过。
+
+工作目录生成 `voice_processing.json`、`voice_measure.log`、`voice_verify.log` 和更新后的 `plan.json` / `filter.txt`。记录实际降噪方法、强度、响度目标和复测结果；之后背景音乐再按处理后的人声校准。`noise_reduction: off` 只关闭降噪，人声压缩和响度校准仍然执行。
+
+[FFmpeg arnndn](https://www.ffmpeg.org/ffmpeg-filters.html#arnndn) 是语音降噪，不是按声纹选定说话人的分离工具。旁人说话重叠、混响和爆音不保证能消除。只处理原始口播支路，保留独立音乐支路；用户只给出已混音成片时先寻找工程原声，不能无提示地连背景音乐一起降噪。试听确认没有吞字、尾音损伤、金属声及抽动后才认可效果；数值复测不能替代听感。
+
 ## 混音默认规则
 
 默认 `music_gap_db: 21`：经过剪切、变速和人声处理后，音乐在侧链避让及淡入淡出后的**整段 RMS 平均电平**比人声低约 21 dB。测量位置在最终混合与限幅之前，不是瞬时恒定音量差，也不是 LUFS 差值。21 dB 仅是起点，不代表不同曲目的音乐存在感相同；不再把旧曲目“增加 10 dB”的绝对增益套给新曲目。
@@ -57,7 +94,7 @@ python SKILL_DIR/scripts/cut_video.py render --manifest task.json --work work/to
 python SKILL_DIR/scripts/cut_video.py decode-check --output video/topic_v1.mp4 --ffmpeg tools/ffmpeg.exe
 ```
 
-`prepare`子命令生成SRT、ASS、映射字幕、未校准的滤镜草稿及解析后的计划，无需渲染，也不会测量音量。有音乐的正式输出应使用 `render`；如果自行组织 FFmpeg 调用，先使用脚本的 `calibrate_music(plan, folder, ffmpeg)` 更新滤镜并保存测量记录，不能把 `prepare` 的草稿当成已校准结果。render要求新的work目录和输出文件，防止覆盖历史修改；失败时查看该work目录的音频日志或render.log，不把残留MP4当成成功交付。
+`prepare`子命令生成SRT、ASS、映射字幕、未校准的滤镜草稿及解析后的计划，并准备模型；无需渲染，也不会测量音量。正式输出应使用 `render`；如果自行组织 FFmpeg 调用，先调用 `calibrate_voice(plan, folder, ffmpeg)`，有音乐时再调用 `calibrate_music(plan, folder, ffmpeg)` 更新滤镜并保存测量记录，不能把 `prepare` 的草稿当成已校准结果。render要求新的work目录和输出文件，防止覆盖历史修改；失败时查看该work目录的音频日志或render.log，不把残留MP4当成成功交付。
 
 默认ASS画布1080×1920；顶部标题按字数缩小，字幕默认108像素、底部300像素留白。实际人物占位不同时编辑 `write_subtitles` 或生成后的ASS；只修改已生成ASS时，要使用同目录filter.txt和plan.json组织FFmpeg调用，重新render会新建默认字幕。新项目优先用manifest与合理断句满足版式，复杂风格再有针对性扩展。
 

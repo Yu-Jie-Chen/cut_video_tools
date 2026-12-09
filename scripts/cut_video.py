@@ -65,6 +65,20 @@ def validate(data):
     p['music_gap_db'] = number(p.get('music_gap_db', 21), 'music_gap_db')
     if p['music_gap_db'] > 60:
         raise ValueError('music_gap_db must be between 0 and 60')
+    p['noise_reduction'] = p.get('noise_reduction', 'auto')
+    if p['noise_reduction'] not in ('auto', 'off', 'fft', 'rnnoise'):
+        raise ValueError('noise_reduction must be auto, off, fft or rnnoise')
+    p['denoise_strength'] = number(p.get('denoise_strength', .85), 'denoise_strength')
+    if p['denoise_strength'] > 1:
+        raise ValueError('denoise_strength must be between 0 and 1')
+    p['voice_target_lufs'] = number(p.get('voice_target_lufs', -16), 'voice_target_lufs', -24)
+    if p['voice_target_lufs'] > -12:
+        raise ValueError('voice_target_lufs must be between -24 and -12')
+    if p.get('denoise_model') is not None and not isinstance(p['denoise_model'], str):
+        raise ValueError('denoise_model must be a path string')
+    # These values are computed locally, never trusted from input JSON.
+    p.pop('voice_measurements', None)
+    p.pop('noise_reduction_resolved', None)
     return p
 
 
@@ -134,7 +148,39 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     (folder / 'captions.json').write_text(json.dumps(captions, ensure_ascii=False, indent=2), encoding='utf-8')
 
 
-def filters(plan, *, audio_only=False, music_gain_db=0, measure=False):
+def voice_chain(plan, report=False):
+    chain = ['aresample=48000', 'aformat=channel_layouts=stereo', 'highpass=f=65']
+    mode = plan.get('noise_reduction_resolved', 'off')
+    strength = plan.get('denoise_strength', .85)
+    # At 48 kHz RNNoise delays one 480-sample frame; afftdn delays two
+    # 600-sample hops. Flush that tail and remove the initial delay before
+    # time stretching, so cleanup cannot shift the words or truncate endings.
+    delay = {'rnnoise': 480, 'fft': 1200}.get(mode, 0)
+    if delay:
+        chain.append(f'apad=pad_len={delay}')
+    if mode == 'rnnoise':
+        chain.append(f'arnndn=m=denoise.rnnn:mix={strength}')
+    elif mode == 'fft':
+        chain.append(f'afftdn=nr={max(.01, 12*strength):.3f}:nf=-50:tn=1:gs=6')
+    if delay:
+        samples = round(sum(b - a for a, b in plan['keep']) * 48000)
+        chain.extend([f'atrim=start_sample={delay}:end_sample={delay+samples}', 'asetpts=PTS-STARTPTS'])
+    chain.extend([f"atempo={plan['speed']}",
+                  'acompressor=threshold=0.0631:ratio=2:attack=10:release=180:makeup=1'])
+    norm = f"loudnorm=I={plan.get('voice_target_lufs', -16)}:TP=-1.5:LRA=7"
+    stats = plan.get('voice_measurements')
+    if stats:
+        for option, key in [('measured_I', 'input_i'), ('measured_LRA', 'input_lra'),
+                            ('measured_TP', 'input_tp'), ('measured_thresh', 'input_thresh'),
+                            ('offset', 'target_offset')]:
+            norm += f':{option}={float(stats[key]):.4f}'
+        norm += ':linear=true'
+    if report:
+        norm += ':print_format=json'
+    return ','.join(chain + [norm])
+
+
+def filters(plan, *, audio_only=False, music_gain_db=0, measure=False, voice_report=False):
     parts = []
     n = len(plan['keep'])
     if not audio_only:
@@ -156,7 +202,7 @@ def filters(plan, *, audio_only=False, music_gain_db=0, measure=False):
         parts.extend(['[ca]asplit=2[ca_checked][voice_raw]',
                       '[voice_raw]volumedetect@voice_input,anullsink'])
         voice_input = '[ca_checked]'
-    parts.append(voice_input + f'atempo={speed},aresample=48000,aformat=channel_layouts=stereo,highpass=f=65,loudnorm=I=-16:TP=-1.5:LRA=7[voice]')
+    parts.append(voice_input + voice_chain(plan, report=voice_report) + '[voice]')
     if plan.get('music'):
         fade = min(1.6, length / 2)
         parts.append(f'[1:a:0]atrim=duration={length:.9f},asetpts=PTS-STARTPTS[mi]')
@@ -178,6 +224,52 @@ def filters(plan, *, audio_only=False, music_gain_db=0, measure=False):
     else:
         parts.append('[voice]alimiter=limit=0.8913:level=0,aresample=48000[aout]')
     return ';\n'.join(parts)
+
+
+def measure_voice(plan, folder, ffmpeg, name):
+    voice_plan = {**plan, 'music': None}
+    args = [ffmpeg, '-hide_banner', '-nostdin', '-threads', '4', '-i', plan['source'],
+            '-filter_complex', filters(voice_plan, audio_only=True, voice_report=True),
+            '-map', '[aout]', '-t', str(duration(plan)), '-f', 'null', '-']
+    path = folder / name
+    with path.open('w', encoding='utf-8') as log:
+        proc = subprocess.run(args, cwd=folder, stdout=log, stderr=log)
+    if proc.returncode:
+        raise RuntimeError(f'Voice processing failed; inspect {path}')
+    blocks = re.findall(r'\{[^{}]*"input_i"[^{}]*\}', path.read_text(encoding='utf-8', errors='replace'))
+    if not blocks:
+        raise RuntimeError(f'Voice loudness measurement missing; inspect {path}')
+    stats = json.loads(blocks[-1])
+    for key in ('input_i', 'input_tp', 'input_lra', 'input_thresh', 'target_offset', 'output_i'):
+        if not math.isfinite(float(stats[key])):
+            raise ValueError(f'Voice is silent or cannot be normalized; inspect {path}')
+    return stats
+
+
+def calibrate_voice(plan, folder, ffmpeg):
+    plan.pop('voice_measurements', None)
+    stats = measure_voice(plan, folder, ffmpeg, 'voice_measure.log')
+    correction = plan['voice_target_lufs'] - float(stats['input_i'])
+    if abs(correction) > 30:
+        raise ValueError('Voice loudness correction exceeds 30 dB; check recording and speech content')
+    plan['voice_measurements'] = stats
+    verified = measure_voice(plan, folder, ffmpeg, 'voice_verify.log')
+    actual = float(verified['output_i'])
+    if abs(actual - plan['voice_target_lufs']) > 1:
+        raise RuntimeError(f'Voice normalization missed target: {actual} LUFS; inspect voice_verify.log')
+    report = {'noise_reduction_requested': plan['noise_reduction'],
+              'noise_reduction_used': plan['noise_reduction_resolved'],
+              'denoise_strength': plan['denoise_strength'],
+              'denoise_delay_compensated_ms': {'rnnoise': 10, 'fft': 25}.get(plan['noise_reduction_resolved'], 0),
+              'model': plan.get('denoise_model'), 'target_lufs': plan['voice_target_lufs'],
+              'pre_leveling_lufs': float(stats['input_i']), 'verified_voice_lufs': actual,
+              'normalization_type': verified['normalization_type'],
+              'measurement': 'processed voice before music, entire edited timeline',
+              'actual_listening': 'required; not certified by loudness measurements'}
+    (folder / 'voice_processing.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
+    (folder / 'plan.json').write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding='utf-8')
+    (folder / 'filter.txt').write_text(filters(plan), encoding='utf-8')
+    return report
 
 
 def measure_mix(plan, folder, ffmpeg, gain, name):
@@ -238,8 +330,28 @@ def prepare(manifest, folder):
     plan['source'] = str(resolve_input(plan['source'], manifest.parent))
     if plan.get('music'):
         plan['music'] = str(resolve_input(plan['music'], manifest.parent))
+    mode = plan['noise_reduction']
+    model = None
+    if mode in ('auto', 'rnnoise') and plan['denoise_strength'] > 0:
+        if plan.get('denoise_model'):
+            model = resolve_input(plan['denoise_model'], manifest.parent)
+        elif mode == 'auto':
+            model = next((p.resolve() for p in (manifest.parent / 'models/rnnoise/std.rnnn',
+                                               Path.cwd() / 'models/rnnoise/std.rnnn') if p.is_file()), None)
+        if mode == 'rnnoise' and model is None:
+            raise ValueError('rnnoise requires denoise_model; run setup_audio.py first')
+    if mode == 'off' or plan['denoise_strength'] == 0:
+        resolved = 'off'
+    else:
+        resolved = 'rnnoise' if model else 'fft'
+    plan['noise_reduction_resolved'] = resolved
+    if model:
+        plan['denoise_model'] = str(model)
     # New work folder protects previous ASS edits and manifests.
     folder.mkdir(parents=True, exist_ok=False)
+    if model:
+        # Fixed local alias avoids FFmpeg path escaping (drive letters, quotes, commas).
+        shutil.copyfile(model, folder / 'denoise.rnnn')
     write_subtitles(plan, folder)
     (folder / 'filter.txt').write_text(filters(plan), encoding='utf-8')
     (folder / 'plan.json').write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -252,6 +364,7 @@ def render(manifest, folder, output, ffmpeg, preview=None):
     if output.suffix.lower() != '.mp4':
         raise ValueError('Output must have .mp4 extension')
     plan = prepare(manifest, folder)
+    calibrate_voice(plan, folder, ffmpeg)
     if plan.get('music'):
         # Calibrate the full timeline even when rendering a short preview.
         calibrate_music(plan, folder, ffmpeg)

@@ -1,6 +1,6 @@
 # cut_video_tools
 
-用于真人口播视频的 Codex 技能：剪辑节奏、校正字幕、轻音乐混音、自然人像 AI 封面，以及 `video/` 目录交付。支持只改封面、字幕或其他局部内容。
+用于真人口播视频的 Codex 技能：剪辑节奏、校正字幕、自动语音降噪、人声音量校准、轻音乐混音、自然人像 AI 封面，以及 `video/` 目录交付。支持只改封面、字幕或其他局部内容。
 
 显示名称为 **cut_video_tools**；技能标准要求内部标识使用连字符，因此 `SKILL.md` 的名称为 **cut-video-tools**。
 
@@ -20,6 +20,8 @@
 
 ## 工具与范围
 
+默认自动处理口播音频：本地 RNNoise 语音降噪（无模型时轻度 FFT 降噪）、轻度动态压缩、两遍响度校准至 −16 LUFS，再混入背景音乐。首次运行 `python scripts/setup_audio.py` 准备校验过的模型；后续正常 `render` 即可，无需重复设置。支持 `noise_reduction`、`denoise_strength`、`voice_target_lufs` 覆盖，详见 [降噪与人声自动音量](references/editing.md#降噪与人声自动音量)。它不提供指定说话人分离，也不保证消除重叠人声或回声。
+
 混音默认自动校准：以音乐整段 RMS 平均电平比人声低 **21 dB** 为起点，优先沿用素材库中实际试听通过的曲目目标，保留说话时动态压低和片尾淡出。换曲后重新测量，无需每次手调绝对增益；低频能量不能代替旋律的可闻性，电平达标也不能代替试听。JSON 可用 `music_gap_db` 覆盖，数字越大音乐越轻。`render` 在工作目录保存 `audio_mix.json` 及校准日志；详见 [混音默认规则](references/editing.md#混音默认规则)。
 
 - 配套渲染脚本：Python 3.10+，支持 libass、libx264 和 AAC 的 FFmpeg；中文字体默认 Microsoft YaHei，可按运行环境调整。
@@ -35,6 +37,9 @@
 ```text
 python -m unittest discover -s tests -v
 python tests/smoke_render.py --ffmpeg /path/to/ffmpeg --work /new/test-output
+python tests/smoke_audio.py --ffmpeg /path/to/ffmpeg --work /new/audio-test-output
 ```
 
 实测脚本生成合成视频和音频，检查人声/音乐输出的全量解码、字幕映射、防覆盖和原片不变；验证不同音乐及自定义音量差、样片/成片混音一致，以及拒绝静音音乐。安装 PyAV 时还检查编码、尺寸及音视频时长；没有 PyAV 时会明确提示跳过该项。
+
+`smoke_audio.py` 检查轻声/响声输入的响度校准、FFT 模式和静音拒绝；可加 `--speech /local/source.mp4 --model /local/std.rnnn` 检查真实口播的本地 RNNoise 流程。真实素材及生成音频只保留在指定测试目录，不进入仓库。
