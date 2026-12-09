@@ -1,0 +1,4 @@
+interface:
+  display_name: "cut_video_tools"
+  short_description: "真人口播剪辑、字幕校正、自然人像AI封面与成片交付，支持局部调整"
+  default_prompt: "使用 $cut-video-tools，按我的口播原片和稿件制作视频与自然人像封面，保留指定文案，将成片交付到当前目录的 video 文件夹。"

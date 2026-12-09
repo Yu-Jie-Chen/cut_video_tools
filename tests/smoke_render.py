@@ -1,0 +1,88 @@
+"""Exercise real FFmpeg rendering with synthetic media; no private inputs.
+
+Run: python tests/smoke_render.py --ffmpeg /path/to/ffmpeg --work /new/temp/folder
+Optional PyAV validates encoded metadata in addition to the full decode.
+"""
+from pathlib import Path
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--ffmpeg', required=True, type=Path)
+    parser.add_argument('--work', required=True, type=Path)
+    args = parser.parse_args()
+    root = args.work.resolve()
+    root.mkdir(parents=True, exist_ok=False)
+    ffmpeg = str(args.ffmpeg.resolve())
+    script = Path(__file__).resolve().parents[1] / 'scripts' / 'cut_video.py'
+    source = root / 'source.mp4'
+    subprocess.run([ffmpeg, '-hide_banner', '-v', 'error', '-f', 'lavfi', '-i',
+                    'testsrc2=size=320x568:rate=30:duration=4', '-f', 'lavfi', '-i',
+                    'sine=frequency=440:sample_rate=48000:duration=4', '-c:v', 'libx264',
+                    '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', str(source)], check=True)
+    music = root / 'music.wav'
+    subprocess.run([ffmpeg, '-hide_banner', '-v', 'error', '-f', 'lavfi', '-i',
+                    'sine=frequency=220:duration=1', str(music)], check=True)
+    original_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+    plan = {'source': 'source.mp4', 'source_duration': 4, 'keep': [[.2, 1.4], [2, 3.8]],
+            'speed': 1.25, 'width': 320, 'height': 568, 'fps': 30,
+            'title': ['口播样式测试', '自然清晰'], 'captions': [
+                {'start': .3, 'end': 1.2, 'text': '第一段字幕'},
+                {'start': 2.1, 'end': 3.5, 'text': '第二段重点', 'highlight': True}]}
+    for name in ['voice', 'music', 'off-grid']:
+        task = {**plan}
+        expected_duration = 2.4
+        expected_captions = [.08, 1.04, 2.16]
+        if name == 'music':
+            task.update(music='music.wav', music_credit='Synthetic sine wave generated for testing')
+        if name == 'off-grid':
+            task.update(speed=1, keep=[[i*.5+.031, i*.5+.222] for i in range(8)],
+                        captions=[{'start': 1/30, 'end': .2, 'text': '首段'},
+                                  {'start': 3.5+1/30, 'end': 3.7, 'text': '尾段'}])
+            expected_duration = 1.6
+            expected_captions = [0, 1.4, 1.5666666666666667]
+        manifest = root / f'{name}.json'
+        manifest.write_text(json.dumps(task, ensure_ascii=False), encoding='utf-8')
+        video = root / f'{name}.mp4'
+        command = [sys.executable, str(script), 'render', '--manifest', str(manifest),
+                   '--work', str(root / name), '--output', str(video), '--ffmpeg', os.path.relpath(ffmpeg)]
+        subprocess.run(command, check=True)
+        subprocess.run([sys.executable, str(script), 'decode-check', '--output', str(video),
+                        '--ffmpeg', ffmpeg], check=True)
+        # Repeating the same request must fail without changing the successful export.
+        digest = hashlib.sha256(video.read_bytes()).hexdigest()
+        repeat = subprocess.run(command, capture_output=True)
+        assert repeat.returncode != 0
+        assert digest == hashlib.sha256(video.read_bytes()).hexdigest()
+        caps = json.loads((root / name / 'captions.json').read_text(encoding='utf-8'))
+        assert abs(caps[0]['start'] - expected_captions[0]) < .00001
+        assert abs(caps[1]['start'] - expected_captions[1]) < .00001
+        assert abs(caps[1]['end'] - expected_captions[2]) < .00001
+        try:
+            import av
+        except ImportError:
+            print('PyAV unavailable: metadata check skipped; full decode passed.')
+        else:
+            with av.open(str(video)) as media:
+                v, a = media.streams.video[0], media.streams.audio[0]
+                assert (v.width, v.height) == (320, 568)
+                assert v.codec_context.name == 'h264'
+                assert a.codec_context.name == 'aac'
+                assert abs(media.duration / 1e6 - expected_duration) < .08
+                assert abs(float(v.duration * v.time_base) - float(a.duration * a.time_base)) < .08
+                if name == 'off-grid':
+                    assert v.frames == 48, 'Each cut must retain exactly six 30-fps frames'
+        subprocess.run([ffmpeg, '-hide_banner', '-v', 'error', '-ss', '1.4', '-i', str(video),
+                        '-frames:v', '1', str(root / f'{name}-preview.png')], check=True)
+    assert original_hash == hashlib.sha256(source.read_bytes()).hexdigest()
+    print('PASS: cut/speed mapping, voice and ducked-music rendering, decode, overwrite refusal, original preserved.')
+
+
+if __name__ == '__main__':
+    main()

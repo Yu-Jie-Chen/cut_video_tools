@@ -1,0 +1,32 @@
+# cut_video_tools
+
+用于真人口播视频的 Codex 技能：剪辑节奏、校正字幕、轻音乐混音、自然人像 AI 封面，以及 `video/` 目录交付。支持只改封面、字幕或其他局部内容。
+
+显示名称为 **cut_video_tools**；技能标准要求内部标识使用连字符，因此 `SKILL.md` 的名称为 **cut-video-tools**。
+
+## 使用
+
+把本仓库内容放入当前 Codex 环境的技能目录下，文件夹命名为 `cut-video-tools`。例如项目级 `.agents/skills/cut-video-tools/`，或当前环境已经使用的个人技能目录。确认技能列表中出现 `cut_video_tools` 后调用：
+
+> 使用 $cut-video-tools，根据这条原片和稿件制作口播视频。封面文案使用我给的原句，人物自然睁眼闭口，结果放当前工作目录的 video。
+
+完整操作规则见 [SKILL.md](SKILL.md)，视频配置与命令见 [editing.md](references/editing.md)，封面规范见 [cover.md](references/cover.md)。
+
+## 工具与范围
+
+- 配套渲染脚本：Python 3.10+，支持 libass、libx264 和 AAC 的 FFmpeg；中文字体默认 Microsoft YaHei，可按运行环境调整。
+- 转写：使用运行环境已有的语音转写工具，例如 faster-whisper；本仓库不包含模型或自动转写服务。
+- 封面：需要运行环境提供图像生成工具。技能保存工作方法，不提供额外生图额度或独立的生图服务。
+- 脚本读取**已经复核**的剪切区间和字幕JSON，处理字幕时间映射、音画剪切、保持音高的变速、字幕烧录和混音。自动找切点、语音辨识与视觉检查由使用技能的助手结合工具完成。
+- 字体、画幅、语速和音乐参数可按任务调整。示例参数不保证适用于所有视频；人像身份一致性与字幕准确性需要实际检查。
+
+仓库仅包含可复用源码、说明与合成素材测试。不包含用户视频、人像、音乐素材、账号凭据、下载模型或工具二进制文件。
+
+## 验证
+
+```text
+python -m unittest discover -s tests -v
+python tests/smoke_render.py --ffmpeg /path/to/ffmpeg --work /new/test-output
+```
+
+实测脚本生成合成视频和音频，检查人声/音乐两种输出的全量解码、字幕映射、防覆盖和原片不变。安装 PyAV 时还检查编码、尺寸及音视频时长；没有 PyAV 时会明确提示跳过该项。
