@@ -68,7 +68,10 @@ def validate(data):
     p['noise_reduction'] = p.get('noise_reduction', 'auto')
     if p['noise_reduction'] not in ('auto', 'off', 'fft', 'rnnoise'):
         raise ValueError('noise_reduction must be auto, off, fft or rnnoise')
-    p['denoise_strength'] = number(p.get('denoise_strength', .85), 'denoise_strength')
+    p['noise_profile'] = p.get('noise_profile', 'environment')
+    if p['noise_profile'] not in ('balanced', 'environment'):
+        raise ValueError('noise_profile must be balanced or environment')
+    p['denoise_strength'] = number(p.get('denoise_strength', 1 if p['noise_profile'] == 'environment' else .85), 'denoise_strength')
     if p['denoise_strength'] > 1:
         raise ValueError('denoise_strength must be between 0 and 1')
     p['voice_target_lufs'] = number(p.get('voice_target_lufs', -16), 'voice_target_lufs', -24)
@@ -79,6 +82,10 @@ def validate(data):
     # These values are computed locally, never trusted from input JSON.
     p.pop('voice_measurements', None)
     p.pop('noise_reduction_resolved', None)
+    p.pop('music_transient_threshold_db', None)
+    p['music_transient_guard'] = p.get('music_transient_guard', True)
+    if not isinstance(p['music_transient_guard'], bool):
+        raise ValueError('music_transient_guard must be boolean')
     return p
 
 
@@ -149,9 +156,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 
 def voice_chain(plan, report=False):
-    chain = ['aresample=48000', 'aformat=channel_layouts=stereo', 'highpass=f=65']
     mode = plan.get('noise_reduction_resolved', 'off')
     strength = plan.get('denoise_strength', .85)
+    environment = plan.get('noise_profile') == 'environment' and mode != 'off'
+    chain = ['aresample=48000', 'aformat=channel_layouts=stereo',
+             f'highpass=f={100 if environment else 65}']
+    if environment:
+        # Conservative short-click repair, not broad event/speaker removal.
+        # overlap-save preserves untouched samples and does not add latency.
+        chain.append('adeclick=t=6:m=s')
     # At 48 kHz RNNoise delays one 480-sample frame; afftdn delays two
     # 600-sample hops. Flush that tail and remove the initial delay before
     # time stretching, so cleanup cannot shift the words or truncate endings.
@@ -178,6 +191,14 @@ def voice_chain(plan, report=False):
     if report:
         norm += ':print_format=json'
     return ','.join(chain + [norm])
+
+
+def music_guard(plan):
+    threshold_db = plan.get('music_transient_threshold_db')
+    if plan.get('music_transient_guard') and threshold_db is not None:
+        threshold = 10 ** (float(threshold_db) / 20)
+        return f'acompressor=threshold={threshold:.9f}:ratio=6:attack=0.3:release=120:knee=2:detection=peak:makeup=1,'
+    return ''
 
 
 def filters(plan, *, audio_only=False, music_gain_db=0, measure=False, voice_report=False):
@@ -215,7 +236,7 @@ def filters(plan, *, audio_only=False, music_gain_db=0, measure=False, voice_rep
             '[voice]asplit=2[v][key]',
             music_input + f'aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-34:TP=-9:LRA=6,afade=t=in:d={min(.7, length / 2)},afade=t=out:st={length-fade}:d={fade}[music]',
             '[music][key]sidechaincompress=threshold=0.035:ratio=5:attack=15:release=350[duck]',
-            f'[duck]volume={music_gain_db:.3f}dB[bgm]'])
+            '[duck]' + music_guard(plan) + f'volume={music_gain_db:.3f}dB[bgm]'])
         if measure:
             parts.extend(['[v]volumedetect@voice[vmeasured]',
                           '[bgm]volumedetect@music[mmeasured]'])
@@ -259,6 +280,9 @@ def calibrate_voice(plan, folder, ffmpeg):
         raise RuntimeError(f'Voice normalization missed target: {actual} LUFS; inspect voice_verify.log')
     report = {'noise_reduction_requested': plan['noise_reduction'],
               'noise_reduction_used': plan['noise_reduction_resolved'],
+              'noise_profile': plan['noise_profile'],
+              'short_click_repair': plan['noise_profile'] == 'environment' and plan['noise_reduction_resolved'] != 'off',
+              'voice_highpass_hz': 100 if plan['noise_profile'] == 'environment' and plan['noise_reduction_resolved'] != 'off' else 65,
               'denoise_strength': plan['denoise_strength'],
               'denoise_delay_compensated_ms': {'rnnoise': 10, 'fft': 25}.get(plan['noise_reduction_resolved'], 0),
               'model': plan.get('denoise_model'), 'target_lufs': plan['voice_target_lufs'],
@@ -294,13 +318,22 @@ def measure_mix(plan, folder, ffmpeg, gain, name):
         levels[stem] = float(match.group(1))
         if levels[stem] <= -80:
             raise ValueError(f'{stem.removesuffix("_input")} is silent or too quiet to calibrate; inspect {path}')
+        peak = re.search(r'\[volumedetect@' + stem + r'\s+@[^\]]+\]\s+max_volume:\s+(-?\d+(?:\.\d+)?) dB', log_text)
+        if not peak:
+            raise RuntimeError(f'Cannot measure {stem} peak; inspect {path}')
+        levels[stem + '_peak'] = float(peak.group(1))
     return levels
 
 
 def calibrate_music(plan, folder, ffmpeg):
     target = plan['music_gap_db']
+    plan.pop('music_transient_threshold_db', None)
     initial = measure_mix(plan, folder, ffmpeg, 0, 'audio_measure.log')
-    gain = round(initial['voice'] - initial['music'] - target, 3)
+    baseline = initial
+    if plan['music_transient_guard']:
+        plan['music_transient_threshold_db'] = max(-60, min(-6, initial['music'] + 6))
+        baseline = measure_mix(plan, folder, ffmpeg, 0, 'audio_guard_measure.log')
+    gain = round(baseline['voice'] - baseline['music'] - target, 3)
     if abs(gain) > 30:
         raise ValueError(f'Music correction {gain} dB exceeds 30 dB; check the inputs or target')
     verified = measure_mix(plan, folder, ffmpeg, gain, 'audio_verify.log')
@@ -311,8 +344,14 @@ def calibrate_music(plan, folder, ffmpeg):
               'target_gap_db': target, 'measured_gap_db': gap,
               'voice_mean_dbfs': verified['voice'], 'music_mean_dbfs': verified['music'],
               'initial_music_mean_dbfs': initial['music'], 'music_gain_db': gain,
+              'music_transient_guard': plan['music_transient_guard'],
+              'music_transient_threshold_db': plan.get('music_transient_threshold_db'),
+              'initial_music_crest_db': round(initial['music_peak'] - initial['music'], 2),
+              'verified_music_crest_db': round(verified['music_peak'] - verified['music'], 2),
+              'verified_music_peak_dbfs': verified['music_peak'],
               'measured_duration_seconds': duration(plan), 'tolerance_db': .3}
     (folder / 'audio_mix.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
+    (folder / 'plan.json').write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding='utf-8')
     (folder / 'filter.txt').write_text(filters(plan, music_gain_db=gain), encoding='utf-8')
     return report
 

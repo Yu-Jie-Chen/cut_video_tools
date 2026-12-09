@@ -67,12 +67,18 @@ class TimelineTests(unittest.TestCase):
         m = self.api()
         plan = m.validate(self.manifest())
         self.assertEqual(plan['noise_reduction'], 'auto')
-        self.assertEqual(plan['denoise_strength'], .85)
+        self.assertEqual(plan['noise_profile'], 'environment')
+        self.assertEqual(plan['denoise_strength'], 1)
+        self.assertTrue(plan['music_transient_guard'])
+        balanced = m.validate({**self.manifest(), 'noise_profile': 'balanced'})
+        self.assertEqual(balanced['denoise_strength'], .85)
         self.assertEqual(plan['voice_target_lufs'], -16)
         for fields in ({'noise_reduction': 'magic'}, {'denoise_strength': -1},
                        {'denoise_strength': 1.1}, {'denoise_strength': True},
                        {'voice_target_lufs': -40}, {'voice_target_lufs': -8},
-                       {'voice_target_lufs': float('nan')}, {'denoise_model': 17}):
+                       {'voice_target_lufs': float('nan')}, {'denoise_model': 17},
+                       {'noise_profile': 'erase_everything'}, {'music_transient_guard': 'yes'},
+                       {'music_transient_guard': 1}):
             with self.subTest(fields=fields), self.assertRaises(ValueError):
                 m.validate({**self.manifest(), **fields})
 
