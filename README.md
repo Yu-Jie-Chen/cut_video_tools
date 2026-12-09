@@ -14,11 +14,13 @@
 
 ## 视频有画面但没有声音？
 
-默认只交付一份 **MP4（H.264 视频＋AAC 音频）**，每次都要有声预览，预览和发布使用同一个文件。VS Code 的 Webview 不支持 AAC 音频，可能使有声音的 MP4 播放时无声（[官方说明](https://code.visualstudio.com/api/extension-guides/webview#supported-media-formats)）。先检查音轨，再用支持 AAC 的系统播放器或浏览器播放正式文件；以实际播放结果确认兼容性，不为预览自动另导出视频。
+默认只交付一份 **MP4（H.264 视频＋AAC 音频）**，每次都要有声预览，预览和发布使用同一个文件。VS Code 的 Webview 不支持 AAC 音频，可能使有声音的 MP4 播放时无声（[官方说明](https://code.visualstudio.com/api/extension-guides/webview#supported-media-formats)）。推荐扩展 [Video Player (with Audio)](https://marketplace.visualstudio.com/items?itemName=yutabee.unmute-video)，配合本机 FFmpeg 在 VS Code 播放同一成片的声音；它使用临时音频缓存，无需再交付第二个 MP4。扩展不可用时使用兼容系统播放器，以实际播放结果验收。
 
 操作与验收要求见 [有声预览与音轨排查](references/editing.md#有声预览与音轨排查)。`render` 生成 AAC 正式成片；只有用户明确要求额外的 VS Code 兼容版时才执行该节转换命令。`--preview-seconds` 用于制作阶段的短样片，不是音频兼容开关。
 
 ## 工具与范围
+
+混音默认自动校准：音乐整段 RMS 平均电平比人声低 **21 dB**，保留说话时动态压低和片尾淡出；换曲后重新测量，无需每次手调绝对增益。JSON 可用 `music_gap_db` 覆盖，数字越大音乐越轻。`render` 在工作目录保存 `audio_mix.json` 及校准日志；详见 [混音默认规则](references/editing.md#混音默认规则)。
 
 - 配套渲染脚本：Python 3.10+，支持 libass、libx264 和 AAC 的 FFmpeg；中文字体默认 Microsoft YaHei，可按运行环境调整。
 - 转写：使用运行环境已有的语音转写工具，例如 faster-whisper；本仓库不包含模型或自动转写服务。
@@ -35,4 +37,4 @@ python -m unittest discover -s tests -v
 python tests/smoke_render.py --ffmpeg /path/to/ffmpeg --work /new/test-output
 ```
 
-实测脚本生成合成视频和音频，检查人声/音乐两种输出的全量解码、字幕映射、防覆盖和原片不变。安装 PyAV 时还检查编码、尺寸及音视频时长；没有 PyAV 时会明确提示跳过该项。
+实测脚本生成合成视频和音频，检查人声/音乐输出的全量解码、字幕映射、防覆盖和原片不变；验证不同音乐及自定义音量差、样片/成片混音一致，以及拒绝静音音乐。安装 PyAV 时还检查编码、尺寸及音视频时长；没有 PyAV 时会明确提示跳过该项。

@@ -29,18 +29,23 @@ def main():
     music = root / 'music.wav'
     subprocess.run([ffmpeg, '-hide_banner', '-v', 'error', '-f', 'lavfi', '-i',
                     'sine=frequency=220:duration=1', str(music)], check=True)
+    subprocess.run([ffmpeg, '-hide_banner', '-v', 'error', '-f', 'lavfi', '-i',
+                    'aevalsrc=0.02*sin(2*PI*330*t)*(0.2+0.8*lt(mod(t\\,0.7)\\,0.3)):s=48000:d=3',
+                    str(root / 'music-varied.wav')], check=True)
     original_hash = hashlib.sha256(source.read_bytes()).hexdigest()
     plan = {'source': 'source.mp4', 'source_duration': 4, 'keep': [[.2, 1.4], [2, 3.8]],
             'speed': 1.25, 'width': 320, 'height': 568, 'fps': 30,
             'title': ['口播样式测试', '自然清晰'], 'captions': [
                 {'start': .3, 'end': 1.2, 'text': '第一段字幕'},
                 {'start': 2.1, 'end': 3.5, 'text': '第二段重点', 'highlight': True}]}
-    for name in ['voice', 'music', 'off-grid']:
+    for name in ['voice', 'music', 'music-custom', 'off-grid']:
         task = {**plan}
         expected_duration = 2.4
         expected_captions = [.08, 1.04, 2.16]
-        if name == 'music':
+        if name.startswith('music'):
             task.update(music='music.wav', music_credit='Synthetic sine wave generated for testing')
+            if name == 'music-custom':
+                task.update(music_gap_db=18, music='music-varied.wav')
         if name == 'off-grid':
             task.update(speed=1, keep=[[i*.5+.031, i*.5+.222] for i in range(8)],
                         captions=[{'start': 1/30, 'end': .2, 'text': '首段'},
@@ -53,6 +58,10 @@ def main():
         command = [sys.executable, str(script), 'render', '--manifest', str(manifest),
                    '--work', str(root / name), '--output', str(video), '--ffmpeg', os.path.relpath(ffmpeg)]
         subprocess.run(command, check=True)
+        if name.startswith('music'):
+            mix = json.loads((root / name / 'audio_mix.json').read_text(encoding='utf-8'))
+            assert mix['target_gap_db'] == task.get('music_gap_db', 21)
+            assert abs(mix['measured_gap_db'] - mix['target_gap_db']) <= .3, mix
         subprocess.run([sys.executable, str(script), 'decode-check', '--output', str(video),
                         '--ffmpeg', ffmpeg], check=True)
         # Repeating the same request must fail without changing the successful export.
@@ -81,6 +90,24 @@ def main():
         subprocess.run([ffmpeg, '-hide_banner', '-v', 'error', '-ss', '1.4', '-i', str(video),
                         '-frames:v', '1', str(root / f'{name}-preview.png')], check=True)
     assert original_hash == hashlib.sha256(source.read_bytes()).hexdigest()
+    # Short previews must use the same full-timeline calibration as the final export.
+    subprocess.run([sys.executable, str(script), 'render', '--manifest', str(root / 'music.json'),
+                    '--work', str(root / 'short-preview'), '--output', str(root / 'short-preview.mp4'),
+                    '--ffmpeg', ffmpeg, '--preview-seconds', '1'], check=True)
+    preview_mix = json.loads((root / 'short-preview/audio_mix.json').read_text(encoding='utf-8'))
+    final_mix = json.loads((root / 'music/audio_mix.json').read_text(encoding='utf-8'))
+    assert preview_mix == final_mix
+    # Do not amplify silence or publish a misleading successful export.
+    subprocess.run([ffmpeg, '-hide_banner', '-v', 'error', '-f', 'lavfi', '-i',
+                    'anullsrc=r=48000:cl=stereo:d=1', str(root / 'silent.wav')], check=True)
+    silent = {**plan, 'music': 'silent.wav', 'music_credit': 'Synthetic silence'}
+    (root / 'silent.json').write_text(json.dumps(silent), encoding='utf-8')
+    rejected = subprocess.run([sys.executable, str(script), 'render', '--manifest', str(root / 'silent.json'),
+                               '--work', str(root / 'silent'), '--output', str(root / 'silent.mp4'),
+                               '--ffmpeg', ffmpeg], capture_output=True)
+    assert rejected.returncode != 0
+    assert b'music is silent or too quiet' in rejected.stderr, rejected.stderr
+    assert not (root / 'silent.mp4').exists()
     print('PASS: cut/speed mapping, voice and ducked-music rendering, decode, overwrite refusal, original preserved.')
 
 

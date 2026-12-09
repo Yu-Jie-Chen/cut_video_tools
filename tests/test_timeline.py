@@ -55,6 +55,14 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual(m.srt_time(59.9996), '00:01:00,000')
         self.assertEqual(m.ass_time(59.996), '0:01:00.00')
 
+    def test_music_gap_defaults_and_invalid_overrides(self):
+        m = self.api()
+        self.assertEqual(m.validate(self.manifest())['music_gap_db'], 21)
+        self.assertEqual(m.validate({**self.manifest(), 'music_gap_db': 18})['music_gap_db'], 18)
+        for gap in (-1, 61, True, '21', float('nan'), float('inf')):
+            with self.subTest(gap=gap), self.assertRaises(ValueError):
+                m.validate({**self.manifest(), 'music_gap_db': gap})
+
     def test_off_frame_cuts_share_the_same_frame_grid_as_subtitles(self):
         m = self.api()
         plan = m.validate({'source': 'input.mp4', 'source_duration': 10,

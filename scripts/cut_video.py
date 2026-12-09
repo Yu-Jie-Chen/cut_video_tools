@@ -3,6 +3,7 @@ from pathlib import Path
 import argparse
 import json
 import math
+import re
 import shutil
 import subprocess
 import sys
@@ -61,6 +62,9 @@ def validate(data):
     p['title'] = title
     if p.get('music') and not str(p.get('music_credit', '')).strip():
         raise ValueError('music_credit must record the source and permission/attribution')
+    p['music_gap_db'] = number(p.get('music_gap_db', 21), 'music_gap_db')
+    if p['music_gap_db'] > 60:
+        raise ValueError('music_gap_db must be between 0 and 60')
     return p
 
 
@@ -130,30 +134,95 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     (folder / 'captions.json').write_text(json.dumps(captions, ensure_ascii=False, indent=2), encoding='utf-8')
 
 
-def filters(plan):
+def filters(plan, *, audio_only=False, music_gain_db=0, measure=False):
     parts = []
     n = len(plan['keep'])
-    parts.append(f"[0:V:0]fps={plan['fps']},split={n}" + ''.join(f'[v{i}]' for i in range(n)))
+    if not audio_only:
+        parts.append(f"[0:V:0]fps={plan['fps']},split={n}" + ''.join(f'[v{i}]' for i in range(n)))
     parts.append(f'[0:a:0]asplit={n}' + ''.join(f'[a{i}]' for i in range(n)))
     for i, (a, b) in enumerate(plan['keep']):
         first, last = round(a * plan['fps']), round(b * plan['fps'])
-        parts.append(f'[v{i}]trim=start_frame={first}:end_frame={last},setpts=PTS-STARTPTS[vc{i}]')
+        if not audio_only:
+            parts.append(f'[v{i}]trim=start_frame={first}:end_frame={last},setpts=PTS-STARTPTS[vc{i}]')
         parts.append(f'[a{i}]atrim=start={a:.9f}:end={b:.9f},asetpts=PTS-STARTPTS[ac{i}]')
-    parts.append(''.join(f'[vc{i}]' for i in range(n)) + f'concat=n={n}:v=1:a=0[cv]')
+    if not audio_only:
+        parts.append(''.join(f'[vc{i}]' for i in range(n)) + f'concat=n={n}:v=1:a=0[cv]')
     parts.append(''.join(f'[ac{i}]' for i in range(n)) + f'concat=n={n}:v=0:a=1[ca]')
     w, h, fps, speed, length = plan['width'], plan['height'], plan['fps'], plan['speed'], duration(plan)
-    parts.append(f'[cv]setpts=PTS/{speed},fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,ass=subtitles.ass[vout]')
-    parts.append(f'[ca]atempo={speed},aresample=48000,aformat=channel_layouts=stereo,highpass=f=65,loudnorm=I=-16:TP=-1.5:LRA=7[voice]')
+    if not audio_only:
+        parts.append(f'[cv]setpts=PTS/{speed},fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,ass=subtitles.ass[vout]')
+    voice_input = '[ca]'
+    if measure:
+        parts.extend(['[ca]asplit=2[ca_checked][voice_raw]',
+                      '[voice_raw]volumedetect@voice_input,anullsink'])
+        voice_input = '[ca_checked]'
+    parts.append(voice_input + f'atempo={speed},aresample=48000,aformat=channel_layouts=stereo,highpass=f=65,loudnorm=I=-16:TP=-1.5:LRA=7[voice]')
     if plan.get('music'):
         fade = min(1.6, length / 2)
+        parts.append(f'[1:a:0]atrim=duration={length:.9f},asetpts=PTS-STARTPTS[mi]')
+        music_input = '[mi]'
+        if measure:
+            parts.extend(['[mi]asplit=2[mi_checked][music_raw]',
+                          '[music_raw]volumedetect@music_input,anullsink'])
+            music_input = '[mi_checked]'
         parts.extend([
             '[voice]asplit=2[v][key]',
-            f'[1:a:0]atrim=duration={length:.9f},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-34:TP=-9:LRA=6,afade=t=in:d={min(.7, length / 2)},afade=t=out:st={length-fade}:d={fade}[music]',
+            music_input + f'aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-34:TP=-9:LRA=6,afade=t=in:d={min(.7, length / 2)},afade=t=out:st={length-fade}:d={fade}[music]',
             '[music][key]sidechaincompress=threshold=0.035:ratio=5:attack=15:release=350[duck]',
-            '[v][duck]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.8913:level=0,aresample=48000[aout]'])
+            f'[duck]volume={music_gain_db:.3f}dB[bgm]'])
+        if measure:
+            parts.extend(['[v]volumedetect@voice[vmeasured]',
+                          '[bgm]volumedetect@music[mmeasured]'])
+        stems = '[vmeasured][mmeasured]' if measure else '[v][bgm]'
+        parts.append(stems + 'amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.8913:level=0,aresample=48000[aout]')
     else:
         parts.append('[voice]alimiter=limit=0.8913:level=0,aresample=48000[aout]')
     return ';\n'.join(parts)
+
+
+def measure_mix(plan, folder, ffmpeg, gain, name):
+    """Measure full edited stems after ducking/fades, before summing/limiting."""
+    graph = filters(plan, audio_only=True, music_gain_db=gain, measure=True)
+    args = [ffmpeg, '-hide_banner', '-nostdin', '-threads', '4', '-i', plan['source'],
+            '-stream_loop', '-1', '-i', plan['music'], '-filter_complex', graph,
+            '-map', '[aout]', '-t', str(duration(plan)), '-f', 'null', '-']
+    path = folder / name
+    with path.open('w', encoding='utf-8') as log:
+        proc = subprocess.run(args, cwd=folder, stdout=log, stderr=log)
+    if proc.returncode:
+        raise RuntimeError(f'Audio measurement failed; inspect {path}')
+    log_text = path.read_text(encoding='utf-8', errors='replace')
+    levels = {}
+    # Check pre-normalization silence too: loudnorm can produce non-finite
+    # samples for silent inputs, which s16 volume meters may report as 0 dBFS.
+    for stem in ('voice_input', 'music_input', 'voice', 'music'):
+        match = re.search(r'\[volumedetect@' + stem + r'\s+@[^\]]+\]\s+mean_volume:\s+(-?\d+(?:\.\d+)?) dB', log_text)
+        if not match:
+            raise RuntimeError(f'Cannot measure {stem}; inspect {path}')
+        levels[stem] = float(match.group(1))
+        if levels[stem] <= -80:
+            raise ValueError(f'{stem.removesuffix("_input")} is silent or too quiet to calibrate; inspect {path}')
+    return levels
+
+
+def calibrate_music(plan, folder, ffmpeg):
+    target = plan['music_gap_db']
+    initial = measure_mix(plan, folder, ffmpeg, 0, 'audio_measure.log')
+    gain = round(initial['voice'] - initial['music'] - target, 3)
+    if abs(gain) > 30:
+        raise ValueError(f'Music correction {gain} dB exceeds 30 dB; check the inputs or target')
+    verified = measure_mix(plan, folder, ffmpeg, gain, 'audio_verify.log')
+    gap = round(verified['voice'] - verified['music'], 2)
+    if abs(gap - target) > .3:
+        raise RuntimeError(f'Music calibration missed target: {gap} vs {target} dB')
+    report = {'metric': 'whole-clip RMS dBFS difference, post-ducking/fades, pre-sum/limiter',
+              'target_gap_db': target, 'measured_gap_db': gap,
+              'voice_mean_dbfs': verified['voice'], 'music_mean_dbfs': verified['music'],
+              'initial_music_mean_dbfs': initial['music'], 'music_gain_db': gain,
+              'measured_duration_seconds': duration(plan), 'tolerance_db': .3}
+    (folder / 'audio_mix.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
+    (folder / 'filter.txt').write_text(filters(plan, music_gain_db=gain), encoding='utf-8')
+    return report
 
 
 def resolve_input(value, base):
@@ -183,6 +252,9 @@ def render(manifest, folder, output, ffmpeg, preview=None):
     if output.suffix.lower() != '.mp4':
         raise ValueError('Output must have .mp4 extension')
     plan = prepare(manifest, folder)
+    if plan.get('music'):
+        # Calibrate the full timeline even when rendering a short preview.
+        calibrate_music(plan, folder, ffmpeg)
     output.parent.mkdir(parents=True, exist_ok=True)
     length = min(preview, duration(plan)) if preview is not None else duration(plan)
     args = [ffmpeg, '-hide_banner', '-nostdin', '-n', '-threads', '4', '-i', plan['source']]
