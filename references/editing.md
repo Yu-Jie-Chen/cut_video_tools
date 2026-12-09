@@ -51,6 +51,39 @@ python SKILL_DIR/scripts/cut_video.py decode-check --output video/topic_v1.mp4 -
 
 工具按原比例缩放并补边，不拉伸画面。横版转竖版需要重构图时由任务单独处理；不能把补边称为人物智能裁切。
 
+## 有声预览与音轨排查
+
+MP4 是容器，扩展名相同不代表音频编码相同。[VS Code 官方媒体说明](https://code.visualstudio.com/api/extension-guides/webview#supported-media-formats) 指出，Webview 可播放 H.264 画面，但不支持 AAC 音频，需要使用 MP3 音轨。不要把编辑器播放无声直接当成源文件无声，也不要为此重新剪辑或重做字幕。
+
+交付用途区分如下：
+
+| 文件 | 编码 | 用途 |
+| --- | --- | --- |
+| `主题_成片_v1.mp4` | H.264 + AAC | 正式成片，供发布或支持 AAC 的播放器使用 |
+| `主题_成片_v1_VSCode有声预览.mp4` | H.264 + MP3 | VS Code 内有声预览，额外保留，不替代正式版 |
+
+在 VS Code 内预览时默认交付这两份；其他环境按实际需要生成兼容版。现有 `render` 命令生成 AAC 正式版，`--preview-seconds` 只限制片长，不改变音频编码。生成兼容版另执行以下命令（将 `ffmpeg` 替换为已安装的实际路径；需要支持 `libmp3lame`）：
+
+```text
+ffmpeg -hide_banner -nostdin -n -i "video/主题_成片_v1.mp4" -map 0:V:0 -map 0:a:0 -c:v copy -c:a libmp3lame -b:a 192k -ar 48000 -ac 2 -movflags +faststart "video/主题_成片_v1_VSCode有声预览.mp4"
+```
+
+`-c:v copy` 保留已完成的画面、字幕和剪切，不重新编码视频；只有音频转成 MP3，因此不能称为整文件无损转换。`-map 0:a:0` 要求音轨存在，不能加 `?` 把缺音轨悄悄忽略，也不能用 `-an` 禁用音频。`-n` 防止覆盖，已有合格预览版直接复用；需修改时递增版本号，不覆盖旧版。
+
+用户反馈无声时依次检查：
+
+1. 用 ffprobe/PyAV 或 FFmpeg 输入信息查看音轨是否存在、编码、声道和时长。缺音轨时回查原片与混音输入；编码转换不能补回不存在的口播。
+2. 全量解码音轨并检查电平，例如下面的 `volumedetect` 命令。无音轨、解码失败或全程静音均不能作为合格口播成片；有非零电平也不能单独证明人声清晰或音画同步。
+3. 若 AAC 音轨解码正常且有实际信号，但 VS Code 无声，生成或复用 MP3 兼容版，并检查播放器静音与系统音量。仍无声时继续排查实际播放器，不反复重剪视频。
+4. 对两份文件执行 `decode-check`，核对时长、音画同步与尾音，在目标播放器试听。可比较视频流数据的 SHA-256 确认画面未变；两份整文件的 SHA-256 不应被要求相同，因为音频编码已改变。
+
+```text
+ffmpeg -hide_banner -nostdin -i "video/主题_成片_v1.mp4" -map 0:a:0 -af volumedetect -vn -sn -dn -f null -
+python SKILL_DIR/scripts/cut_video.py decode-check --output "video/主题_成片_v1_VSCode有声预览.mp4" --ffmpeg tools/ffmpeg.exe
+```
+
+交付说明写明正式版与预览版各自用途、实际编码及已完成的检查。全量解码和电平检测不能代替实际试听，未完成目标播放器试听时明确注明。
+
 ## 验证与交付
 
 1. 查看样片的字幕字体、标题换行、人物遮挡、首尾剪切，听人声与背景音乐。

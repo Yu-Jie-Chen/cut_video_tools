@@ -12,6 +12,12 @@
 
 完整操作规则见 [SKILL.md](SKILL.md)，视频配置与命令见 [editing.md](references/editing.md)，封面规范见 [cover.md](references/cover.md)。
 
+## 视频有画面但没有声音？
+
+先检查音轨。VS Code 的 Webview 不支持 AAC 音频，可能使有声音的 MP4 播放时无声（[官方说明](https://code.visualstudio.com/api/extension-guides/webview#supported-media-formats)）。正式成片保留 H.264/AAC；在 VS Code 内预览时，额外交付 H.264/MP3 的 `主题_成片_v1_VSCode有声预览.mp4`，复制画面、仅转换音频。
+
+生成命令与验收要求见 [有声预览与音轨排查](references/editing.md#有声预览与音轨排查)。`render` 仍生成 AAC 正式版，兼容预览版按该节命令另行生成；`--preview-seconds` 不是音频兼容开关。
+
 ## 工具与范围
 
 - 配套渲染脚本：Python 3.10+，支持 libass、libx264 和 AAC 的 FFmpeg；中文字体默认 Microsoft YaHei，可按运行环境调整。
