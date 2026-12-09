@@ -14,9 +14,9 @@
 
 ## 视频有画面但没有声音？
 
-先检查音轨。VS Code 的 Webview 不支持 AAC 音频，可能使有声音的 MP4 播放时无声（[官方说明](https://code.visualstudio.com/api/extension-guides/webview#supported-media-formats)）。正式成片保留 H.264/AAC；在 VS Code 内预览时，额外交付 H.264/MP3 的 `主题_成片_v1_VSCode有声预览.mp4`，复制画面、仅转换音频。
+默认只交付一份 **MP4（H.264 视频＋AAC 音频）**，每次都要有声预览，预览和发布使用同一个文件。VS Code 的 Webview 不支持 AAC 音频，可能使有声音的 MP4 播放时无声（[官方说明](https://code.visualstudio.com/api/extension-guides/webview#supported-media-formats)）。先检查音轨，再用支持 AAC 的系统播放器或浏览器播放正式文件；以实际播放结果确认兼容性，不为预览自动另导出视频。
 
-生成命令与验收要求见 [有声预览与音轨排查](references/editing.md#有声预览与音轨排查)。`render` 仍生成 AAC 正式版，兼容预览版按该节命令另行生成；`--preview-seconds` 不是音频兼容开关。
+操作与验收要求见 [有声预览与音轨排查](references/editing.md#有声预览与音轨排查)。`render` 生成 AAC 正式成片；只有用户明确要求额外的 VS Code 兼容版时才执行该节转换命令。`--preview-seconds` 用于制作阶段的短样片，不是音频兼容开关。
 
 ## 工具与范围
 

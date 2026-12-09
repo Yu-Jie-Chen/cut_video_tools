@@ -55,14 +55,16 @@ python SKILL_DIR/scripts/cut_video.py decode-check --output video/topic_v1.mp4 -
 
 MP4 是容器，扩展名相同不代表音频编码相同。[VS Code 官方媒体说明](https://code.visualstudio.com/api/extension-guides/webview#supported-media-formats) 指出，Webview 可播放 H.264 画面，但不支持 AAC 音频，需要使用 MP3 音轨。不要把编辑器播放无声直接当成源文件无声，也不要为此重新剪辑或重做字幕。
 
-交付用途区分如下：
+默认只交付一份 H.264/AAC MP4，供预览和发布共同使用；每次都必须有声预览。打开支持 AAC 的系统播放器或浏览器，播放这份正式成片，检查人声、背景音乐、音画同步及尾音，以实际播放结果确认兼容性。制作中的短样片留在 `work/主题/`，不作为第二份成片交付。仅在用户明确要求额外的 VS Code 内置播放器兼容版时，才使用下述转换命令。
+
+文件用途区分如下：
 
 | 文件 | 编码 | 用途 |
 | --- | --- | --- |
-| `主题_成片_v1.mp4` | H.264 + AAC | 正式成片，供发布或支持 AAC 的播放器使用 |
-| `主题_成片_v1_VSCode有声预览.mp4` | H.264 + MP3 | VS Code 内有声预览，额外保留，不替代正式版 |
+| `主题_成片_v1.mp4` | H.264 + AAC | 默认唯一成片，在支持 AAC 的播放器预览，然后用同一文件发布 |
+| `主题_成片_v1_VSCode有声预览.mp4` | H.264 + MP3 | 仅用户明确要求时额外生成，不是默认交付物 |
 
-在 VS Code 内预览时默认交付这两份；其他环境按实际需要生成兼容版。现有 `render` 命令生成 AAC 正式版，`--preview-seconds` 只限制片长，不改变音频编码。生成兼容版另执行以下命令（将 `ffmpeg` 替换为已安装的实际路径；需要支持 `libmp3lame`）：
+现有 `render` 命令生成一份 AAC 正式成片，`--preview-seconds` 只限制片长，不改变音频编码。用户明确要求额外兼容版时再执行以下命令（将 `ffmpeg` 替换为已安装的实际路径；需要支持 `libmp3lame`）：
 
 ```text
 ffmpeg -hide_banner -nostdin -n -i "video/主题_成片_v1.mp4" -map 0:V:0 -map 0:a:0 -c:v copy -c:a libmp3lame -b:a 192k -ar 48000 -ac 2 -movflags +faststart "video/主题_成片_v1_VSCode有声预览.mp4"
@@ -74,15 +76,15 @@ ffmpeg -hide_banner -nostdin -n -i "video/主题_成片_v1.mp4" -map 0:V:0 -map 
 
 1. 用 ffprobe/PyAV 或 FFmpeg 输入信息查看音轨是否存在、编码、声道和时长。缺音轨时回查原片与混音输入；编码转换不能补回不存在的口播。
 2. 全量解码音轨并检查电平，例如下面的 `volumedetect` 命令。无音轨、解码失败或全程静音均不能作为合格口播成片；有非零电平也不能单独证明人声清晰或音画同步。
-3. 若 AAC 音轨解码正常且有实际信号，但 VS Code 无声，生成或复用 MP3 兼容版，并检查播放器静音与系统音量。仍无声时继续排查实际播放器，不反复重剪视频。
-4. 对两份文件执行 `decode-check`，核对时长、音画同步与尾音，在目标播放器试听。可比较视频流数据的 SHA-256 确认画面未变；两份整文件的 SHA-256 不应被要求相同，因为音频编码已改变。
+3. 若 AAC 音轨解码正常且有实际信号，但 VS Code 无声，用支持 AAC 的播放器打开同一份正式成片，并检查播放器静音与系统音量。仍无声时继续排查实际播放器，不反复重剪视频，也不自动增加第二份成片。用户明确要求在 VS Code 内置播放器预览并接受额外文件时，再生成或复用 MP3 兼容版。
+4. 对正式成片执行 `decode-check`，核对时长、音画同步与尾音，在兼容播放器试听。若额外生成了兼容版，对该文件也执行检查；可比较视频流数据的 SHA-256 确认画面未变。音频转换后的两份整文件 SHA-256 无需相同。
 
 ```text
 ffmpeg -hide_banner -nostdin -i "video/主题_成片_v1.mp4" -map 0:a:0 -af volumedetect -vn -sn -dn -f null -
-python SKILL_DIR/scripts/cut_video.py decode-check --output "video/主题_成片_v1_VSCode有声预览.mp4" --ffmpeg tools/ffmpeg.exe
+python SKILL_DIR/scripts/cut_video.py decode-check --output "video/主题_成片_v1.mp4" --ffmpeg tools/ffmpeg.exe
 ```
 
-交付说明写明正式版与预览版各自用途、实际编码及已完成的检查。全量解码和电平检测不能代替实际试听，未完成目标播放器试听时明确注明。
+交付时默认只给出一份正式成片链接，说明实际编码及已完成的检查；用户额外要求兼容版时才补充该链接和用途。全量解码和电平检测不能代替实际试听，未完成目标播放器试听时明确注明尚未完成有声预览，不能声称预览已通过。
 
 ## 验证与交付
 
