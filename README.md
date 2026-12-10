@@ -18,6 +18,10 @@
 
 操作与验收要求见 [有声预览与音轨排查](references/editing.md#有声预览与音轨排查)。`render` 生成 AAC 正式成片；只有用户明确要求额外的 VS Code 兼容版时才执行该节转换命令。`--preview-seconds` 用于制作阶段的短样片，不是音频兼容开关。
 
+## 低负载顺序执行
+
+默认一次只处理一条视频，字幕测量、音频处理、导出和全量解码按顺序执行，再处理下一条。`render` 自动完成全量解码检查；批量使用 `render-batch --jobs jobs.json`，失败时停止后续任务。FFmpeg 解码/编码各 2 线程，滤镜各 1 线程；进程锁防止两个接入脚本同时处理媒体。不要同时另开后台校验或转写。使用方式见 [低负载顺序执行](references/editing.md#低负载顺序执行)。
+
 ## 工具与范围
 
 新视频默认用 `scripts/select_music.py` 从本地素材库随机选曲，避开最近 5 次选择；选中后写入独立任务 JSON，预览与正式导出复用同一首。明确指定曲目或无配乐时以用户要求为准。脚本排除被拒绝或禁用的曲目，验证来源、文件校验和及解码记录，并附带署名；见 [随机选曲](references/editing.md#随机选曲)。
@@ -42,6 +46,7 @@
 
 ```text
 python -m unittest discover -s tests -v
+python tests/smoke_serial.py --ffmpeg /path/to/ffmpeg --work /new/serial-test-output
 python tests/smoke_render.py --ffmpeg /path/to/ffmpeg --work /new/test-output
 python tests/smoke_audio.py --ffmpeg /path/to/ffmpeg --work /new/audio-test-output
 python tests/smoke_transients.py --ffmpeg /path/to/ffmpeg --work /new/transient-test-output

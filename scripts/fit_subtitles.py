@@ -5,6 +5,10 @@ import math
 import re
 import subprocess
 import tempfile
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import media_runtime as runtime
 
 
 def measure(header, groups, ffmpeg, folder):
@@ -20,8 +24,8 @@ def measure(header, groups, ffmpeg, folder):
                '-vf', 'ass=measure.ass', '-frames:v', str(len(groups)),
                '-pix_fmt', 'gray', '-f', 'rawvideo', '-']
     boxes = []
-    with tempfile.TemporaryFile() as error:
-        proc = subprocess.Popen(command, cwd=folder, stdout=subprocess.PIPE, stderr=error)
+    with tempfile.TemporaryFile() as error, runtime.open_process(
+            command, cwd=folder, stdout=subprocess.PIPE, stderr=error) as proc:
         for _ in groups:
             frame = proc.stdout.read(1080*1920)
             if len(frame) != 1080*1920:

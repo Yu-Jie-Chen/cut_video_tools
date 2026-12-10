@@ -11,6 +11,9 @@ import os
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import media_runtime as runtime
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -22,14 +25,14 @@ def main():
     ffmpeg = str(args.ffmpeg.resolve())
     script = Path(__file__).resolve().parents[1] / 'scripts' / 'cut_video.py'
     source = root / 'source.mp4'
-    subprocess.run([ffmpeg, '-hide_banner', '-v', 'error', '-f', 'lavfi', '-i',
+    runtime.run([ffmpeg, '-hide_banner', '-v', 'error', '-f', 'lavfi', '-i',
                     'testsrc2=size=320x568:rate=30:duration=4', '-f', 'lavfi', '-i',
                     'sine=frequency=440:sample_rate=48000:duration=4', '-c:v', 'libx264',
                     '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', str(source)], check=True)
     music = root / 'music.wav'
-    subprocess.run([ffmpeg, '-hide_banner', '-v', 'error', '-f', 'lavfi', '-i',
+    runtime.run([ffmpeg, '-hide_banner', '-v', 'error', '-f', 'lavfi', '-i',
                     'sine=frequency=220:duration=1', str(music)], check=True)
-    subprocess.run([ffmpeg, '-hide_banner', '-v', 'error', '-f', 'lavfi', '-i',
+    runtime.run([ffmpeg, '-hide_banner', '-v', 'error', '-f', 'lavfi', '-i',
                     'aevalsrc=0.02*sin(2*PI*330*t)*(0.2+0.8*lt(mod(t\\,0.7)\\,0.3)):s=48000:d=3',
                     str(root / 'music-varied.wav')], check=True)
     original_hash = hashlib.sha256(source.read_bytes()).hexdigest()
@@ -96,7 +99,7 @@ def main():
                 assert abs(float(v.duration * v.time_base) - float(a.duration * a.time_base)) < .08
                 if name == 'off-grid':
                     assert v.frames == 48, 'Each cut must retain exactly six 30-fps frames'
-        subprocess.run([ffmpeg, '-hide_banner', '-v', 'error', '-ss', '1.4', '-i', str(video),
+        runtime.run([ffmpeg, '-hide_banner', '-v', 'error', '-ss', '1.4', '-i', str(video),
                         '-frames:v', '1', str(root / f'{name}-preview.png')], check=True)
     assert original_hash == hashlib.sha256(source.read_bytes()).hexdigest()
     # Short previews must use the same full-timeline calibration as the final export.
@@ -107,7 +110,7 @@ def main():
     final_mix = json.loads((root / 'music/audio_mix.json').read_text(encoding='utf-8'))
     assert preview_mix == final_mix
     # Do not amplify silence or publish a misleading successful export.
-    subprocess.run([ffmpeg, '-hide_banner', '-v', 'error', '-f', 'lavfi', '-i',
+    runtime.run([ffmpeg, '-hide_banner', '-v', 'error', '-f', 'lavfi', '-i',
                     'anullsrc=r=48000:cl=stereo:d=1', str(root / 'silent.wav')], check=True)
     silent = {**plan, 'music': 'silent.wav', 'music_credit': 'Synthetic silence'}
     (root / 'silent.json').write_text(json.dumps(silent), encoding='utf-8')

@@ -8,6 +8,10 @@ import shutil
 import subprocess
 import sys
 
+# Support callers that load this file directly with importlib.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import media_runtime as runtime
+
 
 def number(value, label, minimum=0):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -253,12 +257,12 @@ def filters(plan, *, audio_only=False, music_gain_db=0, measure=False, voice_rep
 
 def measure_voice(plan, folder, ffmpeg, name):
     voice_plan = {**plan, 'music': None}
-    args = [ffmpeg, '-hide_banner', '-nostdin', '-threads', '4', '-i', plan['source'],
+    args = [ffmpeg, '-hide_banner', '-nostdin', '-i', plan['source'],
             '-filter_complex', filters(voice_plan, audio_only=True, voice_report=True),
             '-map', '[aout]', '-t', str(duration(plan)), '-f', 'null', '-']
     path = folder / name
     with path.open('w', encoding='utf-8') as log:
-        proc = subprocess.run(args, cwd=folder, stdout=log, stderr=log)
+        proc = runtime.run(args, cwd=folder, stdout=log, stderr=log)
     if proc.returncode:
         raise RuntimeError(f'Voice processing failed; inspect {path}')
     blocks = re.findall(r'\{[^{}]*"input_i"[^{}]*\}', path.read_text(encoding='utf-8', errors='replace'))
@@ -303,12 +307,12 @@ def calibrate_voice(plan, folder, ffmpeg):
 def measure_mix(plan, folder, ffmpeg, gain, name):
     """Measure full edited stems after ducking/fades, before summing/limiting."""
     graph = filters(plan, audio_only=True, music_gain_db=gain, measure=True)
-    args = [ffmpeg, '-hide_banner', '-nostdin', '-threads', '4', '-i', plan['source'],
+    args = [ffmpeg, '-hide_banner', '-nostdin', '-i', plan['source'],
             '-stream_loop', '-1', '-i', plan['music'], '-filter_complex', graph,
             '-map', '[aout]', '-t', str(duration(plan)), '-f', 'null', '-']
     path = folder / name
     with path.open('w', encoding='utf-8') as log:
-        proc = subprocess.run(args, cwd=folder, stdout=log, stderr=log)
+        proc = runtime.run(args, cwd=folder, stdout=log, stderr=log)
     if proc.returncode:
         raise RuntimeError(f'Audio measurement failed; inspect {path}')
     log_text = path.read_text(encoding='utf-8', errors='replace')
@@ -401,6 +405,13 @@ def prepare(manifest, folder):
     return plan
 
 
+def decode_check(output, ffmpeg):
+    runtime.run([ffmpeg, '-hide_banner', '-nostdin', '-v', 'error', '-xerror',
+                 '-i', str(output), '-map', '0:V:0', '-map', '0:a:0',
+                 '-f', 'null', '-'], check=True)
+
+
+@runtime.media_job()
 def render(manifest, folder, output, ffmpeg, preview=None):
     if output.exists():
         raise ValueError(f'Output exists; select a new version: {output}')
@@ -419,23 +430,52 @@ def render(manifest, folder, output, ffmpeg, preview=None):
         calibrate_music(plan, folder, ffmpeg)
     output.parent.mkdir(parents=True, exist_ok=True)
     length = min(preview, duration(plan)) if preview is not None else duration(plan)
-    args = [ffmpeg, '-hide_banner', '-nostdin', '-n', '-threads', '4', '-i', plan['source']]
+    args = [ffmpeg, '-hide_banner', '-nostdin', '-n', '-i', plan['source']]
     if plan.get('music'):
         args += ['-stream_loop', '-1', '-i', plan['music']]
     args += ['-filter_complex', (folder / 'filter.txt').read_text(encoding='utf-8'), '-map', '[vout]', '-map', '[aout]',
-             '-c:v', 'libx264', '-preset', 'fast', '-crf', '19', '-threads', '4',
+             '-c:v', 'libx264', '-preset', 'fast', '-crf', '19',
              '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
              '-movflags', '+faststart', '-map_metadata', '-1', '-t', str(length), str(output)]
     with (folder / 'render.log').open('w', encoding='utf-8') as log:
-        proc = subprocess.run(args, cwd=folder, stdout=log, stderr=log)
+        proc = runtime.run(args, cwd=folder, stdout=log, stderr=log)
     if proc.returncode:
         raise RuntimeError(f'Render failed; inspect {folder / "render.log"}. Any MP4 is incomplete.')
-    return {'output': str(output), 'expected_duration': length, 'work': str(folder)}
+    decode_check(output, ffmpeg)
+    report = {'output': str(output), 'expected_duration': length, 'work': str(folder),
+              'full_decode': 'passed', 'resource_limits': runtime.LIMITS}
+    (folder / 'render.check.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+    return report
+
+
+def render_batch(jobs_file, ffmpeg):
+    """Render and fully decode each job before starting the next; fail fast."""
+    jobs_file = Path(jobs_file).resolve()
+    jobs = json.loads(jobs_file.read_text(encoding='utf-8-sig'))
+    if not isinstance(jobs, list) or not jobs:
+        raise ValueError('--jobs must contain a nonempty JSON array')
+    resolved = []
+    destinations = set()
+    for job in jobs:
+        if not isinstance(job, dict):
+            raise ValueError('Each job must specify manifest, work and output')
+        paths = []
+        for key in ('manifest', 'work', 'output'):
+            if not isinstance(job.get(key), str) or not job[key].strip():
+                raise ValueError(f'Each job requires a nonempty {key} path')
+            paths.append((jobs_file.parent / job[key]).resolve())
+        for path in paths[1:]:
+            if path in destinations:
+                raise ValueError(f'Batch work/output paths must be unique: {path}')
+            destinations.add(path)
+        resolved.append(paths)
+    return [render(manifest, folder, output, ffmpeg) for manifest, folder, output in resolved]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['prepare', 'render', 'decode-check'])
+    parser.add_argument('action', choices=['prepare', 'render', 'render-batch', 'decode-check'])
+    parser.add_argument('--jobs', type=Path, help='JSON array of manifest/work/output paths; processed in order')
     parser.add_argument('--manifest', type=Path)
     parser.add_argument('--work', type=Path)
     parser.add_argument('--output', type=Path)
@@ -448,12 +488,17 @@ def main():
     if binary:
         binary = str(Path(binary).resolve())
     try:
+        if args.action == 'render-batch':
+            if not args.jobs:
+                parser.error('--jobs is required')
+            if any((args.manifest, args.work, args.output, args.preview_seconds is not None)):
+                parser.error('render-batch uses --jobs; per-video and preview options are not accepted')
+            print(json.dumps(render_batch(args.jobs, binary), ensure_ascii=False))
+            return
         if args.action == 'decode-check':
             if not args.output or not args.output.is_file():
                 parser.error('--output must name an existing video')
-            subprocess.run([binary, '-hide_banner', '-nostdin', '-v', 'error', '-xerror',
-                            '-i', str(args.output.resolve()), '-map', '0:V:0', '-map', '0:a:0',
-                            '-f', 'null', '-'], check=True)
+            decode_check(args.output.resolve(), binary)
             print('Full video/audio decode passed. Visual, sync and metadata review still required.')
             return
         if not args.manifest or not args.work:
@@ -475,4 +520,6 @@ def main():
 if __name__ == '__main__':
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
+    if hasattr(sys.stderr, 'reconfigure'):
+        sys.stderr.reconfigure(encoding='utf-8')
     main()

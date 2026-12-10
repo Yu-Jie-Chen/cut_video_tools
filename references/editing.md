@@ -106,6 +106,31 @@ python SKILL_DIR/scripts/select_music.py --manifest task.json --output task-with
 
 该工具不自动决定剪切点，不自动校对字幕，也不生成AI封面。运行前应比较计划与实际媒体时长，确认没有裁掉有效语句；全量删去的字幕会被省略，跨切点的字幕按保留部分映射，须人工复核其文本仍与保留音频一致。
 
+## 低负载顺序执行
+
+默认并发视频数为 1。每条视频按“字幕测量 → 人声处理/混音 → 导出 → 全量解码 → 本条其他检查”执行；本条结束后才开始下一条。不同时启动渲染队列、转写或独立的后台校验。`render` 和样片导出都自动完成全量解码，只有通过后才生成 `render.check.json`；记录线程限制与通过状态，不能仅凭 MP4 文件存在判断成功。独立 `decode-check` 用于检查已有文件。
+
+批量任务保存为一份 JSON 数组，路径相对该清单所在目录：
+
+```json
+[
+  {"manifest": "topic-a.json", "work": "work/topic-a-v1", "output": "video/topic-a-v1.mp4"},
+  {"manifest": "topic-b.json", "work": "work/topic-b-v1", "output": "video/topic-b-v1.mp4"}
+]
+```
+
+```text
+python SKILL_DIR/scripts/cut_video.py render-batch --jobs jobs.json --ffmpeg tools/ffmpeg.exe
+```
+
+任务按清单顺序执行，每条导出并全量解码通过后才开始下一条；任何一条失败即停止，检查日志并修正后用剩余任务生成新的清单。已存在的输出或工作目录不覆盖。不要启动多个批量命令来加速。
+
+共享运行器 `scripts/media_runtime.py` 将每个输入的解码线程和输出编码线程设置为 2，将 `-filter_threads` 与 `-filter_complex_threads` 设置为 1；旧的线程参数会被替换。它支持本技能使用的单输出 FFmpeg 命令，不是通用的多输出命令解析器。线程设置作用于各编解码器/滤镜，不代表整个进程只有两个系统线程，也不保证固定 CPU 占用率。
+
+同一用户、同一系统临时目录下，安装版和项目版共享 `cut-video-tools-media.lock`。`media_job()` 持锁覆盖整条视频的处理和检查，允许同一线程嵌套；其他接入进程等待，进程退出后系统释放锁，无需删除锁文件。自定义批量/修订脚本用顺序循环，在每条任务的 `with media_runtime.media_job():` 内完成渲染及检查；FFmpeg 改用该模块的 `run()`、`check_output()`，或 `with open_process(...)` 流式读取。不要在持锁时启动同样要抢锁的 Python 子进程并等待它；应直接调用导入的函数。
+
+本地转写使用 `cpu_threads=2, num_workers=1`，模型加载和转写持有同一任务锁；PyAV 全量解码在解码前将视频/音频 `codec_context.thread_count` 设为 2。锁只约束接入运行器的任务，不能限制其他软件手动启动的媒体进程。素材探测、短样片及校验同样遵守资源限制。
+
 ## 执行
 
 以下从项目工作目录运行，`SKILL_DIR`表示本技能的实际目录，按平台用真实路径替换；使用参数数组或正确shell引号，不拼接不可信命令文本。
@@ -153,7 +178,7 @@ MP4 是容器，扩展名相同不代表音频编码相同。[VS Code 官方媒�
 | `主题_成片_v1.mp4` | H.264 + AAC | 默认唯一成片，在 VS Code 有声扩展或兼容播放器预览，然后用同一文件发布 |
 | `主题_成片_v1_VSCode有声预览.mp4` | H.264 + MP3 | 仅用户明确要求时额外生成，不是默认交付物 |
 
-现有 `render` 命令生成一份 AAC 正式成片，`--preview-seconds` 只限制片长，不改变音频编码。用户明确要求额外兼容版时再执行以下命令（将 `ffmpeg` 替换为已安装的实际路径；需要支持 `libmp3lame`）：
+现有 `render` 命令生成并全量解码检查一份 AAC 正式成片，`--preview-seconds` 只限制片长，不改变音频编码。用户明确要求额外兼容版时再执行以下命令（将 `ffmpeg` 替换为已安装的实际路径；需要支持 `libmp3lame`）：
 
 ```text
 ffmpeg -hide_banner -nostdin -n -i "video/主题_成片_v1.mp4" -map 0:V:0 -map 0:a:0 -c:v copy -c:a libmp3lame -b:a 192k -ar 48000 -ac 2 -movflags +faststart "video/主题_成片_v1_VSCode有声预览.mp4"

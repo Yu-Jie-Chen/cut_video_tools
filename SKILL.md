@@ -19,6 +19,12 @@ description: Use when 用户要求剪辑真人口播视频、口播降噪、自�
 
 先检查当前工作区的成片、字幕、任务配置、制作记录和现有工具。能从文件或本次对话得到的信息不重复询问。缺少原片位置或指定人物素材时才索取；不要虚构人像或口播。
 
+## 设备负载与逐条处理
+
+默认一次只处理一条视频：字幕测量、音频处理、导出、全量解码及本条检查依次完成，再开始下一条。批量任务使用 `scripts/cut_video.py render-batch --jobs jobs.json`；不要另开并行渲染、转写或后台全量检查。单个 `render` 已包含导出后的全量解码；成功记录保存在 `render.check.json`。
+
+统一使用 `scripts/media_runtime.py`：解码/编码各 2 线程，简单/复杂滤镜各 1 线程；同一用户、同一临时目录下的任务共享进程锁，第二个任务等待，异常退出由系统释放锁。局部修改脚本也须接入：整条视频用 `media_job()` 包围，FFmpeg 调用使用 `run()` / `check_output()` / `open_process()`。转写使用 `cpu_threads=2, num_workers=1` 并持有同一任务锁。不得自行提高并发或线程数；用户另行要求时再调整。细节见 [低负载顺序执行](references/editing.md#低负载顺序执行)。
+
 ## 剪辑和字幕
 
 按 [剪辑流程与配置](references/editing.md) 执行。使用 `scripts/cut_video.py` 从每条视频独立的 JSON 计划生成字幕、FFmpeg 滤镜及成片。原片路径、字幕、剪切点每条重新填写；不可复用上一条的时间轴。
