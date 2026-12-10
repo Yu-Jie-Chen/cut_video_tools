@@ -60,6 +60,9 @@ def validate(data):
     if not isinstance(title, list) or len(title) > 2 or any(not isinstance(t, str) for t in title):
         raise ValueError('title must be a list of at most two lines')
     p['title'] = title
+    p['subtitle_bottom_margin'] = number(p.get('subtitle_bottom_margin', 120), 'subtitle_bottom_margin')
+    if p['subtitle_bottom_margin'] > 960:
+        raise ValueError('subtitle_bottom_margin must be between 0 and 960 on the ASS canvas')
     if p.get('music') and not str(p.get('music_credit', '')).strip():
         raise ValueError('music_credit must record the source and permission/attribution')
     p['music_gap_db'] = number(p.get('music_gap_db', 21), 'music_gap_db')
@@ -143,6 +146,7 @@ Style: Title,Microsoft YaHei,130,&H0038EFFF,&H0038EFFF,&H00101010,&H60000000,-1,
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 '''
+    header = header.replace('64,64,300,1', f"64,64,{plan.get('subtitle_bottom_margin', 120):g},1")
     events = []
     for style, layer in [('TitleOuter', 0), ('Title', 1)]:
         for i, title in enumerate(plan['title']):
@@ -408,7 +412,7 @@ def render(manifest, folder, output, ffmpeg, preview=None):
     spec = importlib.util.spec_from_file_location('text_fit', Path(__file__).with_name('fit_subtitles.py'))
     text_fit = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(text_fit)
-    text_fit.fit_ass(folder / 'subtitles.ass', ffmpeg)
+    text_fit.fit_ass(folder / 'subtitles.ass', ffmpeg, bottom_margin=plan['subtitle_bottom_margin'])
     calibrate_voice(plan, folder, ffmpeg)
     if plan.get('music'):
         # Calibrate the full timeline even when rendering a short preview.
