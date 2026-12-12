@@ -12,6 +12,22 @@
 
 完整操作规则见 [SKILL.md](SKILL.md)，视频配置与命令见 [editing.md](references/editing.md)，封面规范见 [cover.md](references/cover.md)。
 
+### 选择封面
+
+新做封面时，可以在 Codex 中直接说「封面选 1」。没指定时，助手会先列出三款供选择。默认只做选中的一张，保留原片中的脸和现场背景。
+
+| 款号 | 风格 | 适合的文案 |
+| --- | --- | --- |
+| 1 | 黑红大数字（B） | 有时间、分数、数量或醒目关键词 |
+| 2 | 黄字手写（A） | 适合分成两列的短句 |
+| 3 | 白色大字（C） | 上下两组信息，突出结论 |
+
+> 使用 $cut-video-tools，只换封面，选 2 黄字手写。文案照旧，保留原片人脸。
+
+> 使用 $cut-video-tools，封面用 3 白色大字，只给我提示词。
+
+选款由 Codex 对话处理，视频渲染命令及字幕样式不变。[查看每款的提示词和选帧方法](references/cover.md)
+
 ## 视频有画面但没有声音？
 
 默认只交付一份 **MP4（H.264 视频＋AAC 音频）**，每次都要有声预览，预览和发布使用同一个文件。VS Code 的 Webview 不支持 AAC 音频，可能使有声音的 MP4 播放时无声（[官方说明](https://code.visualstudio.com/api/extension-guides/webview#supported-media-formats)）。推荐扩展 [Video Player (with Audio)](https://marketplace.visualstudio.com/items?itemName=yutabee.unmute-video)，配合本机 FFmpeg 在 VS Code 播放同一成片的声音；它使用临时音频缓存，无需再交付第二个 MP4。扩展不可用时使用兼容系统播放器，以实际播放结果验收。
