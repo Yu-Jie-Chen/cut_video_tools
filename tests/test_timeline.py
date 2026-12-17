@@ -35,6 +35,45 @@ class TimelineTests(unittest.TestCase):
             {'start': 1.25, 'end': 2, 'text': '第二句', 'highlight': False}])
         self.assertEqual(m.duration(plan), 3)
 
+    def test_final_cover_defaults_to_exact_topic_and_version(self):
+        import json
+        import tempfile
+        m = self.api()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'input.mp4'
+            source.touch()
+            manifest = root / 'task.json'
+            manifest.write_text(json.dumps(self.manifest()), encoding='utf-8')
+            dest = root / 'video' / '主题_成片_v2.mp4'
+            dest.parent.mkdir()
+            other = dest.with_name('主题_封面_v1.png')
+            other.write_bytes(b'\x89PNG\r\n\x1a\n')
+            self.assertTrue(m.validate(self.manifest())['embed_cover'])
+            # Preparation and preview do not depend on a finished cover.
+            m.prepare(manifest, root / 'draft')
+            with self.assertRaisesRegex(ValueError, 'cover'):
+                m.prepare(manifest, root / 'final', delivery=dest)
+            self.assertFalse((root / 'final').exists())
+            matched = dest.with_name('主题_封面_v2.png')
+            matched.write_bytes(other.read_bytes())
+            plan = m.prepare(manifest, root / 'final', delivery=dest)
+            self.assertEqual(Path(plan['cover']), matched.resolve())
+            # A reviewed earlier image can be selected explicitly.
+            manifest.write_text(json.dumps({**self.manifest(), 'cover': 'video/' + other.name}))
+            custom = m.prepare(manifest, root / 'override', delivery=dest)
+            self.assertEqual(Path(custom['cover']), other.resolve())
+            other.write_bytes(b'not an image')
+            with self.assertRaisesRegex(ValueError, 'PNG'):
+                m.prepare(manifest, root / 'invalid', delivery=dest)
+
+    def test_cover_options_are_explicit(self):
+        m = self.api()
+        self.assertFalse(m.validate({**self.manifest(), 'embed_cover': False})['embed_cover'])
+        for invalid in ({'embed_cover': 'false'}, {'embed_cover': 0}, {'cover': ' '}, {'cover': 2}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                m.validate({**self.manifest(), **invalid})
+
     def test_rejects_bad_ranges_and_speeds(self):
         m = self.api()
         for override in ({'keep': [[1, 4], [3, 8]]}, {'keep': [[0, 11]]},

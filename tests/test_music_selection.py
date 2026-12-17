@@ -25,7 +25,8 @@ class MusicSelectionTests(unittest.TestCase):
             records[7]['talking_head_mix_preference'] = {'status': 'user rejected'}
             records[6]['random_enabled'] = False
             (library/'来源记录.json').write_text(json.dumps(records), encoding='utf-8')
-            manifest = root/'task.json'; manifest.write_text(json.dumps({'source':'source.mp4','keep':[[0,8]]}))
+            manifest = root/'task.json'
+            manifest.write_text(json.dumps({'source':'source.mp4','keep':[[0,8]], 'cover':'poster.png'}))
             original = manifest.read_bytes(); chosen = []
             for i in range(12):
                 result = api.select(manifest, root/'tasks'/f'{i}.json', library, random.Random(i))
@@ -34,6 +35,7 @@ class MusicSelectionTests(unittest.TestCase):
                 self.assertNotIn(name, ['6.mp3','7.mp3'])
                 self.assertIn('CC BY 4.0', result['music_credit'])
                 self.assertEqual(result['source'], str(root/'source.mp4'))
+                self.assertEqual(result['cover'], str(root/'poster.png'))
                 self.assertEqual(result['keep'], [[0,8]])
                 chosen.append(name)
             self.assertEqual(manifest.read_bytes(), original)

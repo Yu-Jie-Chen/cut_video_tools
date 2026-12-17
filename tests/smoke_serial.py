@@ -25,7 +25,9 @@ def main():
                  'sine=frequency=440:sample_rate=48000:duration=2',
                  '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac',
                  '-shortest', str(root / 'source.mp4')], check=True)
-    plan = {'source': 'source.mp4', 'source_duration': 2, 'keep': [[0, 2]],
+    runtime.run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'color=red:s=96x160',
+                 '-frames:v', '1', str(root / 'art.png')], check=True)
+    plan = {'source': 'source.mp4', 'source_duration': 2, 'keep': [[0, 2]], 'cover': 'art.png',
             'speed': 1, 'width': 96, 'height': 160, 'fps': 10, 'noise_reduction': 'off',
             'captions': [{'start': .2, 'end': 1.5, 'text': 'Serial video'}]}
     (root / 'task.json').write_text(json.dumps(plan), encoding='utf-8')
@@ -45,6 +47,7 @@ def main():
     assert len(reports) == 2
     for report in reports:
         assert report['full_decode'] == 'passed'
+        assert report['cover_embedded'] and report['playback_unchanged']
         assert report['resource_limits'] == runtime.LIMITS
         assert Path(report['output']).is_file()
     assert (root/'first/render.check.json').stat().st_mtime_ns <= (root/'second/render.log').stat().st_mtime_ns
@@ -57,7 +60,7 @@ def main():
     assert "Reading option '-filter_complex_threads'" in check.stderr
 
     # Simulate corruption between successful encoding and the real decode check.
-    # The first MP4 exists, but it must not get a pass marker or start job two.
+    # A bad candidate must never reach the requested output or start job two.
     decode_jobs = root/'decode-failure.json'
     decode_jobs.write_text(json.dumps([job('decode-failure'), job('after-bad-decode')]), encoding='utf-8')
     actual_decode = cut_video.decode_check
@@ -71,7 +74,7 @@ def main():
             pass
         else:
             raise AssertionError('Corrupt export passed full decode')
-    assert (root/'decode-failure.mp4').exists()
+    assert not (root/'decode-failure.mp4').exists()
     assert not (root/'decode-failure/render.check.json').exists()
     assert not (root/'after-bad-decode').exists()
 

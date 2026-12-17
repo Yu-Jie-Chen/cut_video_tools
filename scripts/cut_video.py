@@ -7,10 +7,12 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 # Support callers that load this file directly with importlib.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import media_runtime as runtime
+import static_cover
 
 
 def number(value, label, minimum=0):
@@ -64,6 +66,11 @@ def validate(data):
     if not isinstance(title, list) or len(title) > 2 or any(not isinstance(t, str) for t in title):
         raise ValueError('title must be a list of at most two lines')
     p['title'] = title
+    p.setdefault('embed_cover', True)
+    if not isinstance(p['embed_cover'], bool):
+        raise ValueError('embed_cover must be boolean')
+    if 'cover' in p and (not isinstance(p['cover'], str) or not p['cover'].strip()):
+        raise ValueError('cover must be a nonempty image path')
     p['subtitle_bottom_margin'] = number(p.get('subtitle_bottom_margin', 120), 'subtitle_bottom_margin')
     if p['subtitle_bottom_margin'] > 960:
         raise ValueError('subtitle_bottom_margin must be between 0 and 960 on the ASS canvas')
@@ -372,9 +379,13 @@ def resolve_input(value, base):
     return path
 
 
-def prepare(manifest, folder):
+def prepare(manifest, folder, *, delivery=None, cover=None):
     plan = validate(json.loads(manifest.read_text(encoding='utf-8-sig')))
     plan['source'] = str(resolve_input(plan['source'], manifest.parent))
+    if cover is not None:
+        plan.update(cover=str(cover.resolve()), embed_cover=True)
+    if delivery is not None and plan['embed_cover']:
+        plan['cover'] = str(static_cover.resolve_cover(plan, manifest.parent, delivery))
     if plan.get('music'):
         plan['music'] = str(resolve_input(plan['music'], manifest.parent))
     mode = plan['noise_reduction']
@@ -411,13 +422,54 @@ def decode_check(output, ffmpeg):
                  '-f', 'null', '-'], check=True)
 
 
-@runtime.media_job()
-def render(manifest, folder, output, ffmpeg, preview=None):
+def check_destination(output):
     if output.exists():
         raise ValueError(f'Output exists; select a new version: {output}')
     if output.suffix.lower() != '.mp4':
         raise ValueError('Output must have .mp4 extension')
-    plan = prepare(manifest, folder)
+
+
+def finish_cover(source, image, folder, output, ffmpeg):
+    # A failed artwork or decode check must not leave an apparent delivery.
+    with tempfile.TemporaryDirectory(prefix='cover-', dir=folder) as tmp:
+        candidate = Path(tmp) / 'covered.mp4'
+        result = static_cover.embed(source, image, candidate, ffmpeg, folder / 'cover.log')
+        decode_check(candidate, ffmpeg)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with candidate.open('rb') as src, output.open('xb') as dst:
+            shutil.copyfileobj(src, dst)
+        result['output_sha256'] = static_cover.digest(output)
+        if result['output_sha256'] != static_cover.digest(candidate):
+            raise RuntimeError('Delivery copy differs from the verified MP4')
+    return result
+
+
+def save_check(folder, output, **details):
+    report = {'output': str(output), 'work': str(folder), 'full_decode': 'passed',
+              'resource_limits': runtime.LIMITS, **details}
+    (folder / 'render.check.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+    return report
+
+
+@runtime.media_job()
+def attach_cover(source, cover, folder, output, ffmpeg):
+    check_destination(output)
+    if not source.is_file() or source.suffix.lower() != '.mp4':
+        raise ValueError('Expected an existing MP4 as --input')
+    image = static_cover.resolve_cover({'cover': str(cover)}, Path.cwd(), output)
+    folder.mkdir(parents=True, exist_ok=False)
+    details = finish_cover(source, image, folder, output, ffmpeg)
+    return save_check(folder, output, source=str(source), **details)
+
+
+@runtime.media_job()
+def render(manifest, folder, output, ffmpeg, preview=None, *, cover=None):
+    check_destination(output)
+    plan = prepare(manifest, folder, delivery=output if preview is None else None, cover=cover)
+    embed = preview is None and plan['embed_cover']
+    encoded = folder / 'playback.mp4' if embed else output
+    if embed and encoded.resolve() == output.resolve():
+        raise ValueError('Choose a delivery path outside the working playback file')
     # Keep imports usable when this file is loaded via importlib by callers.
     import importlib.util
     spec = importlib.util.spec_from_file_location('text_fit', Path(__file__).with_name('fit_subtitles.py'))
@@ -436,16 +488,17 @@ def render(manifest, folder, output, ffmpeg, preview=None):
     args += ['-filter_complex', (folder / 'filter.txt').read_text(encoding='utf-8'), '-map', '[vout]', '-map', '[aout]',
              '-c:v', 'libx264', '-preset', 'fast', '-crf', '19',
              '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
-             '-movflags', '+faststart', '-map_metadata', '-1', '-t', str(length), str(output)]
+             '-movflags', '+faststart', '-map_metadata', '-1', '-t', str(length), str(encoded)]
     with (folder / 'render.log').open('w', encoding='utf-8') as log:
         proc = runtime.run(args, cwd=folder, stdout=log, stderr=log)
     if proc.returncode:
         raise RuntimeError(f'Render failed; inspect {folder / "render.log"}. Any MP4 is incomplete.')
-    decode_check(output, ffmpeg)
-    report = {'output': str(output), 'expected_duration': length, 'work': str(folder),
-              'full_decode': 'passed', 'resource_limits': runtime.LIMITS}
-    (folder / 'render.check.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
-    return report
+    if embed:
+        details = finish_cover(encoded, Path(plan['cover']), folder, output, ffmpeg)
+    else:
+        decode_check(output, ffmpeg)
+        details = {'cover_embedded': False, 'cover_mode': 'preview' if preview is not None else 'disabled'}
+    return save_check(folder, output, expected_duration=length, **details)
 
 
 def render_batch(jobs_file, ffmpeg):
@@ -474,7 +527,9 @@ def render_batch(jobs_file, ffmpeg):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['prepare', 'render', 'render-batch', 'decode-check'])
+    parser.add_argument('action', choices=['prepare', 'render', 'render-batch', 'attach-cover', 'decode-check'])
+    parser.add_argument('--input', type=Path, help='Existing MP4 for attach-cover')
+    parser.add_argument('--cover', type=Path, help='Static PNG or JPEG for render or attach-cover')
     parser.add_argument('--jobs', type=Path, help='JSON array of manifest/work/output paths; processed in order')
     parser.add_argument('--manifest', type=Path)
     parser.add_argument('--work', type=Path)
@@ -482,12 +537,25 @@ def main():
     parser.add_argument('--ffmpeg', default='ffmpeg')
     parser.add_argument('--preview-seconds', type=float)
     args = parser.parse_args()
+    if args.input and args.action != 'attach-cover':
+        parser.error('--input applies only to attach-cover')
+    if args.cover and args.action not in ('render', 'attach-cover'):
+        parser.error('--cover applies only to render or attach-cover')
     binary = shutil.which(args.ffmpeg)
     if args.action != 'prepare' and not binary:
         parser.error('FFmpeg not found; use --ffmpeg with an installed binary')
     if binary:
         binary = str(Path(binary).resolve())
     try:
+        if args.action == 'attach-cover':
+            if not all((args.input, args.cover, args.work, args.output)):
+                parser.error('attach-cover requires --input, --cover, --work and --output')
+            if args.manifest or args.jobs or args.preview_seconds is not None:
+                parser.error('attach-cover accepts no timeline, batch or preview options')
+            print(json.dumps(attach_cover(args.input.resolve(), args.cover.resolve(),
+                                          args.work.resolve(), args.output.resolve(), binary),
+                             ensure_ascii=False))
+            return
         if args.action == 'render-batch':
             if not args.jobs:
                 parser.error('--jobs is required')
@@ -511,8 +579,8 @@ def main():
         else:
             if not args.output:
                 parser.error('--output is required')
-            print(json.dumps(render(args.manifest.resolve(), args.work.resolve(),
-                                    args.output.resolve(), binary, args.preview_seconds), ensure_ascii=False))
+            print(json.dumps(render(args.manifest.resolve(), args.work.resolve(), args.output.resolve(),
+                                    binary, args.preview_seconds, cover=args.cover), ensure_ascii=False))
     except (ValueError, KeyError, TypeError, OSError, RuntimeError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'{error}\n')
 

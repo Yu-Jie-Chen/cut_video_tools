@@ -40,7 +40,7 @@ def select(manifest, output, library, rng=None):
     music = library/chosen['file']
     if hashlib.sha256(music.read_bytes()).hexdigest() != chosen.get('sha256'):
         raise ValueError(f'Music checksum changed: {chosen["file"]}; recheck before use')
-    for field in ('source', 'denoise_model'):
+    for field in ('source', 'denoise_model', 'cover'):
         if task.get(field):
             p = Path(task[field]).expanduser()
             task[field] = str((manifest.parent/p).resolve() if not p.is_absolute() else p.resolve())

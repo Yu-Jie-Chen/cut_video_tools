@@ -12,11 +12,12 @@
 
 ## 每条视频一份JSON
 
-以下是可替换的短任务示例，不包含本机路径。source和music相对JSON文件目录解析；source_duration必须来自实际探测，keep/captions必须来自本条原片。
+下面的短任务示例可按素材替换。`source`、`cover` 和 `music` 的相对路径以 JSON 所在目录为准。`source_duration` 必须来自实际探测，`keep` 和 `captions` 必须来自本条原片。
 
 ```json
 {
   "source": "source.mp4",
+  "cover": "cover.png",
   "source_duration": 12.0,
   "keep": [[0.3, 4.0], [4.8, 11.7]],
   "speed": 1.15,
@@ -108,7 +109,7 @@ python SKILL_DIR/scripts/select_music.py --manifest task.json --output task-with
 
 ## 低负载顺序执行
 
-默认并发视频数为 1。每条视频按“字幕测量 → 人声处理/混音 → 导出 → 全量解码 → 本条其他检查”执行；本条结束后才开始下一条。不同时启动渲染队列、转写或独立的后台校验。`render` 和样片导出都自动完成全量解码，只有通过后才生成 `render.check.json`；记录线程限制与通过状态，不能仅凭 MP4 文件存在判断成功。独立 `decode-check` 用于检查已有文件。
+默认并发视频数为 1。每条正式成片按“字幕测量 → 人声处理与混音 → 导出 → 内嵌静态封面并核验 → 全量解码 → 本条其他检查”执行，本条结束后才开始下一条。不同时启动渲染队列、转写或独立的后台校验。`render` 和样片导出都自动完成全量解码，通过后才生成 `render.check.json`。独立 `decode-check` 用于检查已有文件。
 
 批量任务保存为一份 JSON 数组，路径相对该清单所在目录：
 
@@ -157,9 +158,30 @@ python SKILL_DIR/scripts/cut_video.py decode-check --output video/topic_v1.mp4 -
 
 ### 静态发布封面（默认）
 
-默认将本条视频已确认的 AI 封面作为独立静态图片，与对应成片一起交付。它用于视频列表、个人主页或播放前的展示，不参与视频播放；不需要平移字幕或音频，也不改变成片首帧、帧数与时长。不得把静态封面转换成默认 1 秒片头、首帧覆盖或其他播放片段。用户明确要求播放片头时，再按指定时长处理音画和字幕时间轴。
+正式 MP4 默认内嵌选定的静态 AI 封面，同时交付独立 PNG。静态封面写入 MP4 的 `covr` 元数据，FFmpeg 读取为 `attached_pic`，不占用播放时间。“开头的静态封面”也按此处理。原首帧、画面、字幕、声音、时间戳和总时长保持不变。不得加 1 秒片头或替换首帧。只有用户明确要求播放时展示封面才另行剪入时间轴。
 
-在资料中记录成片与封面文件的配对关系。发布时通过平台的“设置封面”选择该图片；本地文件缩略图不能证明平台设置成功。只有本地制作授权时，交付配对文件并说明平台设置尚未执行；已有平台操作授权时，设置后检查平台显示结果。分别报告“静态封面已交付”和“平台封面已设置”。
+#### 新片与批量导出
+
+1. 先按 [封面规范](cover.md) 准备本条 PNG，优先复用已确认的版本。`prepare` 与 `--preview-seconds` 允许先做样片，封面准备好后再正式导出。
+2. `render` 和 `render-batch` 默认开启 `embed_cover`。在每条任务 JSON 写入 `"cover": "cover.png"`，路径相对该 JSON，也支持绝对路径。单条 `render` 可以用 `--cover` 指定相对当前工作目录的图片，优先于 JSON。
+3. 未指定路径时，`主题_成片_v1.mp4` 只匹配同目录的 `主题_封面_v1.png`，主题与版本必须完全一致。复用旧版封面时明确填写其路径。无法匹配或指定图片缺失时，补齐图片后重试，不混用其他条目的封面。仅在用户明确要求跳过内嵌时，才在正式任务中写 `"embed_cover": false`。
+4. 工作目录的 `playback.mp4` 只用于核验封装前的音画。交付 `--output` 指定的已核验 MP4。短样片、工作文件及未通过核验的输出不能作为正式成片。
+
+#### 已有 MP4、换封面和局部修改
+
+对已有成片补图或换图时，直接运行以下命令。只改标题、字幕、音乐或节奏时，若用自定义脚本导出了新版，最后也用该命令重新挂回本条已确认的图片。若只剩旧 MP4 中的内嵌图片，先从旧成片提取并核对。保留旧版，使用新的工作目录和输出名。
+
+```text
+python SKILL_DIR/scripts/cut_video.py attach-cover --input "video/主题_成片_v1.mp4" --cover "video/主题_封面_v1.png" --work work/topic-cover-v2 --output "video/主题_成片_v2.mp4" --ffmpeg tools/ffmpeg.exe
+```
+
+`attach-cover` 面向本技能的一路主视频、一路音频 MP4，支持 PNG 或 JPEG。它用 `-map 0:V:0 -map 0:a:0 -map 1:v:0 -c copy -disposition:v:1 attached_pic` 排除旧封面，复制原音画并写入选定图片，不重新编码。手动处理同样使用 `media_job()` 和受限线程的运行器。
+
+#### 交付核验
+
+`render`、`render-batch` 和 `attach-cover` 在写入正式输出前核对图片 SHA-256、解码后的首帧及音视频编码包与时间戳，并全量解码。交付前确认 `render.check.json` 中 `cover_embedded` 和 `playback_unchanged` 均为 `true`、`full_decode` 为 `passed`，核对 `cover_sha256` 与 `output_sha256`。`decode-check` 单独通过只能说明音画可解码。
+
+在资料中保存配对关系和检查记录。播放器是否显示缩略图取决于其对 MP4 封面的支持。上传时平台仍可能要求另选 PNG。仅在已获授权、设置并核验后报告平台封面已设置。
 
 ## 有声预览与音轨排查
 
@@ -181,7 +203,7 @@ MP4 是容器，扩展名相同不代表音频编码相同。[VS Code 官方媒�
 现有 `render` 命令生成并全量解码检查一份 AAC 正式成片，`--preview-seconds` 只限制片长，不改变音频编码。用户明确要求额外兼容版时再执行以下命令（将 `ffmpeg` 替换为已安装的实际路径；需要支持 `libmp3lame`）：
 
 ```text
-ffmpeg -hide_banner -nostdin -n -i "video/主题_成片_v1.mp4" -map 0:V:0 -map 0:a:0 -c:v copy -c:a libmp3lame -b:a 192k -ar 48000 -ac 2 -movflags +faststart "video/主题_成片_v1_VSCode有声预览.mp4"
+ffmpeg -hide_banner -nostdin -n -i "video/主题_成片_v1.mp4" -map 0:V:0 -map 0:a:0 -map "0:v:1?" -c:v copy -c:a libmp3lame -b:a 192k -ar 48000 -ac 2 -movflags +faststart "video/主题_成片_v1_VSCode有声预览.mp4"
 ```
 
 `-c:v copy` 保留已完成的画面、字幕和剪切，不重新编码视频；只有音频转成 MP3，因此不能称为整文件无损转换。`-map 0:a:0` 要求音轨存在，不能加 `?` 把缺音轨悄悄忽略，也不能用 `-an` 禁用音频。`-n` 防止覆盖，已有合格预览版直接复用；需修改时递增版本号，不覆盖旧版。
@@ -205,6 +227,6 @@ python SKILL_DIR/scripts/cut_video.py decode-check --output "video/主题_成片
 1. 查看样片的字幕字体、标题换行、人物遮挡、首尾剪切，听人声与背景音乐。
 2. 全量解码成片；实测尺寸、帧率、编码和时长，与计划对照，允许至多约1—2个视频帧的封装/舍入差异。
 3. 验证字幕start < end、不重叠、在成片时长内；抽看切点以及开头/中间/结尾的音画同步。
-4. `video/`交付成片及选定封面；SRT/ASS、计划、封面提示词、发布标题话题与音乐署名放主题资料目录。拷贝已有成片时比较SHA-256。
+4. `video/` 交付内嵌静态封面的 MP4 和配对 PNG。SRT/ASS、计划、封面核验记录、提示词、发布标题话题与音乐署名放主题资料目录。拷贝已有成片时比较 SHA-256。
 
 复用已认可的节奏和样式，不能复用上条视频的字幕/切点/固定时长/身份文案。原片永不覆盖；仅改封面不调用视频render。

@@ -36,7 +36,11 @@ def main():
                     'aevalsrc=0.02*sin(2*PI*330*t)*(0.2+0.8*lt(mod(t\\,0.7)\\,0.3)):s=48000:d=3',
                     str(root / 'music-varied.wav')], check=True)
     original_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+    cover = root / '海报.png'
+    runtime.run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'color=navy:s=320x568',
+                 '-frames:v', '1', str(cover)], check=True)
     plan = {'source': 'source.mp4', 'source_duration': 4, 'keep': [[.2, 1.4], [2, 3.8]],
+            'cover': cover.name,
             'speed': 1.25, 'width': 320, 'height': 568, 'fps': 30,
             'noise_reduction': 'off',  # Sine fixtures are not speech.
             'title': ['口播样式测试', '自然清晰'], 'captions': [
@@ -44,6 +48,8 @@ def main():
                 {'start': 2.1, 'end': 3.5, 'text': '第二段重点', 'highlight': True}]}
     for name in ['voice', 'music', 'music-custom', 'off-grid']:
         task = {**plan}
+        if name == 'off-grid':
+            task['embed_cover'] = False
         expected_duration = 2.4
         expected_captions = [.08, 1.04, 2.16]
         if name.startswith('music'):
@@ -62,6 +68,12 @@ def main():
         command = [sys.executable, str(script), 'render', '--manifest', str(manifest),
                    '--work', str(root / name), '--output', str(video), '--ffmpeg', os.path.relpath(ffmpeg)]
         subprocess.run(command, check=True)
+        report = json.loads((root / name / 'render.check.json').read_text(encoding='utf-8'))
+        assert report['cover_embedded'] == (name != 'off-grid')
+        if report['cover_embedded']:
+            assert report['cover_sha256'] == hashlib.sha256(cover.read_bytes()).hexdigest()
+            assert report['playback_unchanged'] and report['cover_mode'] == 'attached_pic'
+            assert report['output_sha256'] == hashlib.sha256(video.read_bytes()).hexdigest()
         layout = json.loads((root / name / 'subtitles.layout.json').read_text(encoding='utf-8'))
         assert layout['events']
         for event in layout['events']:
@@ -92,6 +104,9 @@ def main():
         else:
             with av.open(str(video)) as media:
                 v, a = media.streams.video[0], media.streams.audio[0]
+                posters = [s for s in media.streams.video if s.disposition & s.disposition.attached_pic]
+                assert len(posters) == int(report['cover_embedded'])
+                assert len(media.streams.video) == 1 + len(posters)
                 assert (v.width, v.height) == (320, 568)
                 assert v.codec_context.name == 'h264'
                 assert a.codec_context.name == 'aac'
@@ -102,6 +117,23 @@ def main():
         runtime.run([ffmpeg, '-hide_banner', '-v', 'error', '-ss', '1.4', '-i', str(video),
                         '-frames:v', '1', str(root / f'{name}-preview.png')], check=True)
     assert original_hash == hashlib.sha256(source.read_bytes()).hexdigest()
+    # Replace existing artwork. Verify the original file and decoded first frame.
+    prior = root / 'voice.mp4'
+    previous = hashlib.sha256(prior.read_bytes()).hexdigest()
+    replacement = root / 'voice-preview.png'
+    updated = root / 'updated.mp4'
+    subprocess.run([sys.executable, str(script), 'attach-cover', '--input', str(prior),
+                    '--cover', str(replacement), '--work', str(root / 'updated'),
+                    '--output', str(updated), '--ffmpeg', ffmpeg], check=True)
+    assert hashlib.sha256(prior.read_bytes()).hexdigest() == previous
+    original = json.loads((root / 'voice/render.check.json').read_text(encoding='utf-8'))
+    changed = json.loads((root / 'updated/render.check.json').read_text(encoding='utf-8'))
+    assert changed['first_frame_rgb_sha256'] == original['first_frame_rgb_sha256']
+    assert changed['cover_sha256'] != original['cover_sha256']
+    extracted = runtime.check_output([ffmpeg, '-v', 'error', '-i', updated, '-map', '0:v:1',
+                                      '-c', 'copy', '-f', 'image2pipe', '-'])
+    assert extracted == replacement.read_bytes()
+    assert b'covr' in updated.read_bytes()
     # Short previews must use the same full-timeline calibration as the final export.
     subprocess.run([sys.executable, str(script), 'render', '--manifest', str(root / 'music.json'),
                     '--work', str(root / 'short-preview'), '--output', str(root / 'short-preview.mp4'),
@@ -109,6 +141,7 @@ def main():
     preview_mix = json.loads((root / 'short-preview/audio_mix.json').read_text(encoding='utf-8'))
     final_mix = json.loads((root / 'music/audio_mix.json').read_text(encoding='utf-8'))
     assert preview_mix == final_mix
+    assert not json.loads((root / 'short-preview/render.check.json').read_text(encoding='utf-8'))['cover_embedded']
     # Do not amplify silence or publish a misleading successful export.
     runtime.run([ffmpeg, '-hide_banner', '-v', 'error', '-f', 'lavfi', '-i',
                     'anullsrc=r=48000:cl=stereo:d=1', str(root / 'silent.wav')], check=True)

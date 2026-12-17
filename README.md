@@ -26,7 +26,21 @@
 
 > 使用 $cut-video-tools，封面用 3 白色大字，只给我提示词。
 
-选款由 Codex 对话处理，视频渲染命令及字幕样式不变。[查看每款的提示词和选帧方法](references/cover.md)
+选款由 Codex 对话处理，不改变字幕样式。[查看每款的提示词和选帧方法](references/cover.md)
+
+### MP4 默认内嵌静态封面
+
+每份正式 MP4 都默认内嵌本条选定的 AI 封面（`attached_pic` / `covr`），另保留一张 PNG 供平台选用。封面占 0 帧、0 秒，播放直接从原首帧开始。只有明确要求在播放中展示图片时才制作片头。
+
+单条和批量导出默认读取任务 JSON 的 `"cover": "cover.png"`，相对路径以任务文件所在目录为准。单条也可传 `--cover`。未指定时，`主题_成片_v1.mp4` 自动匹配同目录的 `主题_封面_v1.png`。缺图时正式导出会提示补齐，`--preview-seconds` 样片仍可先做。明确无需内嵌时设置 `"embed_cover": false`。
+
+给已有 MP4 补封面或换封面，无需重剪或重新编码音画。
+
+```text
+python scripts/cut_video.py attach-cover --input "video/主题_成片_v1.mp4" --cover "video/主题_封面_v1.png" --work work/topic-cover-v2 --output "video/主题_成片_v2.mp4"
+```
+
+脚本核对内嵌图片、首帧、音视频编码包和时间戳，全量解码通过后将结果写入 `render.check.json`。播放器是否显示缩略图因软件而异。[导出与验收细节](references/editing.md#静态发布封面默认)
 
 ## 视频有画面但没有声音？
 
@@ -44,7 +58,7 @@
 
 标题和字幕默认使用更大的宽幅排版：标题尽量占画面宽度约 90%，字幕基准字号 140，长句自动收小。`render` 用实际 libass 字形及描边边界检查左右各 5% 安全边距，记录在 `subtitles.layout.json`；字幕文字、时间和高亮保留。实际人物遮挡仍需抽帧检查。只调整成片文字时沿用既有剪辑和已确认音轨。
 
-字幕默认以实际字形和描边为准距底边 120 画布像素，支持任务字段 `subtitle_bottom_margin`。已有成片只移动字幕时，使用 `fit_subtitles.position_subtitles()` 保留字号和标题，再从原片重绘并复制旧成片音轨。AI 封面默认作为独立的静态图片交付，优先复用本条视频已确认的封面，用于视频列表、个人主页或播放前展示，并在发布平台的“设置封面”中选择。它不占播放时间，不默认制作 1 秒片头，也不覆盖成片首帧；只有用户明确要求播放片头时才插入时间轴。图片交付与平台封面设置分别核验、分别报告。操作见 [仅调整字幕位置](references/editing.md#仅调整字幕位置)。
+字幕默认以实际字形和描边为准距底边 120 画布像素，支持任务字段 `subtitle_bottom_margin`。已有成片只移动字幕时，使用 `fit_subtitles.position_subtitles()` 保留字号和标题，再从原片重绘并复制旧成片音轨。局部修订后仍须内嵌本条已确认的封面。操作见 [仅调整字幕位置](references/editing.md#仅调整字幕位置)。
 
 默认自动处理口播音频：环境模式低频清理、短点击修复、本地 RNNoise 语音降噪（无模型时轻度 FFT 降噪）、轻度动态压缩、两遍响度校准至 −16 LUFS，再混入背景音乐。首次运行 `python scripts/setup_audio.py` 准备校验过的模型；后续正常 `render` 即可，无需重复设置。支持 `noise_profile`（默认 environment；balanced 更温和）、`noise_reduction`、`denoise_strength`、`voice_target_lufs` 覆盖，详见 [降噪与人声自动音量](references/editing.md#降噪与人声自动音量)。风声、车声、底噪及突发杂音纳入处理和验收，但不保证一键屏蔽所有噪声；它不提供指定说话人分离，也不保证消除重叠人声、撞击、回声或削波失真。
 
