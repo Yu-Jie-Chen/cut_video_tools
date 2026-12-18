@@ -12,6 +12,7 @@ import tempfile
 # Support callers that load this file directly with importlib.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import media_runtime as runtime
+import publication_copy
 import static_cover
 
 
@@ -100,6 +101,7 @@ def validate(data):
     p['music_transient_guard'] = p.get('music_transient_guard', True)
     if not isinstance(p['music_transient_guard'], bool):
         raise ValueError('music_transient_guard must be boolean')
+    publication_copy.check_plan(p, remap_captions(p))
     return p
 
 
@@ -527,11 +529,13 @@ def render_batch(jobs_file, ffmpeg):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['prepare', 'render', 'render-batch', 'attach-cover', 'decode-check'])
+    parser.add_argument('action', choices=['prepare', 'render', 'render-batch', 'attach-cover', 'decode-check', 'check-copy'])
     parser.add_argument('--input', type=Path, help='Existing MP4 for attach-cover')
     parser.add_argument('--cover', type=Path, help='Static PNG or JPEG for render or attach-cover')
     parser.add_argument('--jobs', type=Path, help='JSON array of manifest/work/output paths; processed in order')
     parser.add_argument('--manifest', type=Path)
+    parser.add_argument('--copy-file', type=Path, action='append', default=[],
+                        help='UTF-8 TXT, SRT or ASS for check-copy, repeat for additional files')
     parser.add_argument('--work', type=Path)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--ffmpeg', default='ffmpeg')
@@ -541,12 +545,24 @@ def main():
         parser.error('--input applies only to attach-cover')
     if args.cover and args.action not in ('render', 'attach-cover'):
         parser.error('--cover applies only to render or attach-cover')
+    if args.copy_file and args.action != 'check-copy':
+        parser.error('--copy-file applies only to check-copy')
     binary = shutil.which(args.ffmpeg)
-    if args.action != 'prepare' and not binary:
+    if args.action not in ('prepare', 'check-copy') and not binary:
         parser.error('FFmpeg not found; use --ffmpeg with an installed binary')
     if binary:
         binary = str(Path(binary).resolve())
     try:
+        if args.action == 'check-copy':
+            if not (args.manifest or args.copy_file):
+                parser.error('check-copy requires --manifest or --copy-file')
+            if any((args.jobs, args.work, args.output, args.preview_seconds is not None)):
+                parser.error('check-copy accepts no batch, render or preview options')
+            if args.manifest:
+                validate(json.loads(args.manifest.read_text(encoding='utf-8-sig')))
+            publication_copy.check_files(args.copy_file)
+            print('所提供的文本未命中避用词。仍需听原声并逐字查看画面和封面。')
+            return
         if args.action == 'attach-cover':
             if not all((args.input, args.cover, args.work, args.output)):
                 parser.error('attach-cover requires --input, --cover, --work and --output')

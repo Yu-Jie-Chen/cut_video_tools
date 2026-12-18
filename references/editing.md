@@ -25,6 +25,10 @@
   "height": 1920,
   "fps": 30,
   "title": ["本条视频的标题", "第二行标题"],
+  "cover_text": "先看过程，再列公式",
+  "release_title": "做题没效果，先学建模",
+  "publish_text": "读完题，试试先画出物体的运动过程。",
+  "tags": ["#物理建模", "#解题思路"],
   "captions": [
     {"start": 0.5, "end": 2.0, "text": "本条实际口播"},
     {"start": 5.0, "end": 6.5, "text": "本条重点句", "highlight": true}
@@ -33,6 +37,23 @@
 ```
 
 需要音乐时增加 `music` 路径及 `music_credit`（名称、来源、授权说明、所需署名）。音乐可循环补足长度；默认按下述规则自动混音。没有音乐字段时输出清晰人声。
+
+## 发布用词检查
+
+在任务中分别记录视频标题 `title`、封面全文 `cover_text`、贴纸文字 `stickers`、发布标题 `release_title`、正文 `publish_text` 和话题 `tags`。有哪项就填写哪项，封面图片路径仍填 `cover`。封面分行按阅读顺序连起来检查。字幕按实际口播校对，特别留意转写把“提分”写成“题分”等同音错误。
+
+`prepare`、`render`（含样片）、`render-batch` 默认在每条任务写入工作目录前检查公开文案及剪切后保留的字幕。命中时报告字段，字幕附成片秒数。检查忽略空格、常见符号和换行，识别相邻字幕中拆开的词。内部路径、剪掉的整句和配乐来源不作为任务文案。避用词和部分同类表述集中在 [publication_copy.py](../scripts/publication_copy.py)。
+
+只查文案、换封面、手工修改字幕或交付前，都可单独运行下面的命令。可只传任务或只传 UTF-8 的 TXT、SRT、ASS，也可以一次传多个文件。无需安装 FFmpeg 或提供原片。
+
+```text
+python SKILL_DIR/scripts/cut_video.py check-copy --manifest task.json
+python SKILL_DIR/scripts/cut_video.py check-copy --copy-file subtitles.ass --copy-file subtitles.srt --copy-file 发布文案与配乐署名.txt
+```
+
+命中后按原意修改，优先讲方法和具体卡点，避免成绩或升学承诺。先试听原声再决定剪切点，音画同步修订并检查字幕映射。若原声已改，按本条原有曲目和混音设置重新导出，核对剪切点、口型、字幕和尾音。仅改画面文字且原声已通过时才复制旧音轨。
+
+脚本只检查提供的文字。逐字看实拍背景、贴纸和封面，回听原声及最终混音。单独使用 `attach-cover` 会保留原有音画，封装前要另查原片和图片。检查通过只表明没有命中当前词表。
 
 ## 降噪与人声自动音量
 
